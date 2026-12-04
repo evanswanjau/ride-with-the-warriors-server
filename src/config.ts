@@ -87,6 +87,12 @@ export function checkConfig(env: NodeJS.ProcessEnv = process.env): ConfigReport 
 
     if (!env.DATABASE_URL && which !== 'test') errors.push('DATABASE_URL must be set.');
     if (which !== 'production' && pointsAtLiveDatabase(env.DATABASE_URL)) errors.push(LIVE_DATABASE_REFUSED);
+    if (which !== 'production' && pointsAtLiveDatabase(env.DIRECT_URL)) errors.push('DIRECT_URL points at the live database. Only the production server may use it.');
+    // Supabase's session pooler (5432) gives each copy of the server its own real connections,
+    // so a busy minute on Vercel can run out of them. The transaction pooler (6543) shares them.
+    if (onVercel(env) && /pooler\.supabase\.com:5432/.test(env.DATABASE_URL ?? '')) {
+        warnings.push('DATABASE_URL uses the Supabase session pooler (port 5432); use the transaction pooler (port 6543) for the app and put 5432 in DIRECT_URL.');
+    }
 
     const deployed = which === 'uat' || which === 'production';
     const isTrue = (v?: string) => v === 'true';
