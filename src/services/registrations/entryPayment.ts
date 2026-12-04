@@ -15,6 +15,7 @@ import { eventForYear, type EventRow } from '../events.js';
 import { assertRoom, RiderCapReachedError } from '../riderCap.js';
 import { amountDue } from './entries.js';
 import { settleEntryPaid } from './settlement.js';
+import { sendRightAway } from '../outbox.js';
 import type { Missing } from './draftCheck.js';
 import { DraftError, draftMissing } from './drafts.js';
 
@@ -121,5 +122,5 @@ export async function confirmFreeDraft(accountId: string, event: EventRow, entry
         if (err instanceof RiderCapReachedError) throw new DraftError(409, err.code, err.message);
         throw err;
     }
-    await settleEntryPaid(entry.id, {});
+    await sendRightAway(() => settleEntryPaid(entry.id, {}));
 }

@@ -32,8 +32,24 @@ here touches it.
   | `/api/cron/notifications` | minute | sends queued email and SMS (the notification outbox) |
   | `/api/cron/reconcile-payments` | 5 minutes | asks the gateway about unanswered M-Pesa prompts (needs `DTB_STATUS_URL` for DTB) |
 
-  Until then queued email and SMS (confirmations, notices) only go out with `/api/cron/daily`.
-  Login codes do not wait: they are sent at once.
+  Login codes and payment confirmations do not wait for either job: codes are sent at once, and
+  the email and SMS confirming a payment are sent within seconds of the payment callback
+  (`sendRightAway` in `src/services/outbox.ts`). The outbox job is the retry path: a confirmation
+  that fails to send stays queued, and other messages (invites, notices, admin emails) wait for
+  it. Without an every-minute trigger those go out with `/api/cron/daily`.
+
+  ### Every-minute trigger: options (Evans to choose)
+
+  | Option | Cost | Every minute? | Work | Notes |
+  |---|---|---|---|---|
+  | **cron-job.org** calling `/api/cron/notifications` (recommended) | free | yes | 10 minutes, no code | Emails you when a call fails. Holds `CRON_SECRET`, which can only start these jobs. |
+  | Supabase `pg_cron` + `pg_net` calling the same URL | free | yes | SQL in the database | Keeps it inside Supabase, but it is a database change on each project and the secret is stored in the database. |
+  | Vercel Pro | about USD 20 a month per member | yes | add two lines to `vercel.json` | Simplest if you upgrade for other reasons. |
+  | GitHub Actions schedule | free | no (5 minutes at best, often late) | workflow file | Actions are billing-blocked on this account. |
+
+  Recommended: cron-job.org. Create a job for `https://ride-with-the-warriors-server.vercel.app/api/cron/notifications`,
+  every minute, method GET, header `Authorization: Bearer <CRON_SECRET>`, failure notifications on.
+  Add a second job every 5 minutes for `/api/cron/reconcile-payments` once DTB gives the status URL.
 - The server **refuses to start** on Vercel without `APP_URL`, `CRON_SECRET` and `DATABASE_URL`
   (and, with `APP_ENV=uat`, without `DTB_CALLBACK_SECRET` and `OTP_PEPPER` of 32+ characters).
   The deploy then fails its first request with `[config] Refusing to start`; read the function
