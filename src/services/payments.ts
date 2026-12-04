@@ -23,6 +23,7 @@
 import type { Payment, Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
 import { applyFailure, applySuccess } from './paymentEffects.js';
+import { sendRightAway } from './outbox.js';
 
 export type PaymentPurpose = 'REGISTRATION' | 'RAFFLE' | 'DONATION' | 'BIKE_HIRE';
 
@@ -263,7 +264,8 @@ export async function settlePayment(o: PaymentOutcome): Promise<SettleResult> {
         return 'ignored';
     }
 
-    if (o.success) await applySuccess(payment, purpose, receipt);
+    // Confirmations go out now, not on the next outbox run (which may be a day away on Vercel).
+    if (o.success) await sendRightAway(() => applySuccess(payment, purpose, receipt));
     else if (purpose && await isNewestAttempt(payment, purpose)) await applyFailure(payment, purpose, o.reason ?? 'Payment was not completed.');
     return 'settled';
 }
@@ -325,7 +327,7 @@ export async function resolveFlaggedPayment(
         where: { paymentId, resolvedAt: null },
         data: { resolvedAt: new Date(), resolvedBy: by, resolution: action === 'accept' ? 'ACCEPTED' : 'REJECTED', note: note ?? null },
     });
-    if (action === 'accept') await applySuccess(payment, purposeOf(payment), receipt);
+    if (action === 'accept') await sendRightAway(() => applySuccess(payment, purposeOf(payment), receipt));
     return 'resolved';
 }
 

@@ -293,14 +293,41 @@ describe.skipIf(!hasDb)('Notification outbox', () => {
             return ref;
         }
 
-        it('the callback only queues; the worker sends', async () => {
+        it('the callback sends the confirmation at once, through the outbox', async () => {
             const ref = await pendingDonation();
             expect(await settlePayment({ ref, success: true, receipt: 'ABC123' })).toBe('settled');
-            expect(sent).toHaveLength(0);
+            expect(sent).toHaveLength(1);
             const row = await prisma.notification.findFirstOrThrow();
-            expect(row.template).toBe('sms:donation-paid');
+            expect(row).toMatchObject({ template: 'sms:donation-paid', status: 'SENT', attempts: 1 });
+            // The worker finds nothing left to send.
+            expect((await processOutbox()).claimed).toBe(0);
+            expect(sent).toHaveLength(1);
+        });
+
+        it('a confirmation that fails right away stays queued and the worker retries it', async () => {
+            const ref = await pendingDonation();
+            failNext = 1;
+            expect(await settlePayment({ ref, success: true, receipt: 'ABC123' })).toBe('settled');
+            const row = await prisma.notification.findFirstOrThrow();
+            expect(row).toMatchObject({ status: 'PENDING', attempts: 1 });
+            expect(row.nextAttemptAt.getTime()).toBeGreaterThan(Date.now());
+            await processOutbox({ now: () => new Date(Date.now() + RETRY_DELAYS_MS[0] + 1000) });
+            expect(sent).toHaveLength(1);
+            expect(await prisma.notification.findFirstOrThrow()).toMatchObject({ status: 'SENT', attempts: 2 });
+        });
+
+        it('a worker running during the callback does not send it a second time', async () => {
+            const ref = await pendingDonation();
+            await Promise.all([settlePayment({ ref, success: true, receipt: 'ABC123' }), processOutbox(), processOutbox()]);
             await processOutbox();
             expect(sent).toHaveLength(1);
+        });
+
+        it('a send problem never fails the callback', async () => {
+            const ref = await pendingDonation();
+            registerDeliverer('SMS', async () => { throw new Error('provider down'); });
+            expect(await settlePayment({ ref, success: true, receipt: 'ABC123' })).toBe('settled');
+            expect(await prisma.donation.count({ where: { status: 'PAID' } })).toBe(1);
         });
 
         it('a duplicate success callback queues no second confirmation', async () => {
@@ -309,6 +336,7 @@ describe.skipIf(!hasDb)('Notification outbox', () => {
             await settlePayment({ ref, success: true, receipt: 'ABC123' });
             await Promise.all([settlePayment({ ref, success: true }), settlePayment({ ref, success: true })]);
             expect(await prisma.notification.count()).toBe(1);
+            expect(sent).toHaveLength(1);
         });
 
         it('a late failure after success queues nothing', async () => {
