@@ -12,12 +12,14 @@ import { smsService } from './smsService.js';
 import { sendRaffleConfirmationEmail } from './emailService.js';
 import type { PaymentPurpose } from './payments.js';
 
-export async function applySuccess(p: Payment, purpose: PaymentPurpose | null, receipt: string | null) {
+/** `repeat`: a repeated success for a payment already PAID (services/payments.ts). */
+export async function applySuccess(p: Payment, purpose: PaymentPurpose | null, receipt: string | null, opts: { repeat?: boolean } = {}) {
     switch (purpose) {
         case 'REGISTRATION': {
             const entry = p.registrationGroupId ? await prisma.registrationGroup.findUnique({ where: { id: p.registrationGroupId } }) : null;
             if (!entry) return;
             if (entry.status !== 'UNPAID') {
+                if (opts.repeat) return;
                 console.warn(`[Payments] ${p.checkoutRequestId} paid entry ${entry.id}, which is already ${entry.status}. Check for a double charge.`);
                 return;
             }
@@ -89,7 +91,8 @@ export async function applyFailure(p: Payment, purpose: PaymentPurpose, reason: 
             if (p.registrationGroupId) {
                 await prisma.registrationGroup.updateMany({
                     where: { id: p.registrationGroupId, status: 'UNPAID' },
-                    data: { paymentFailed: true, paymentFailureReason: reason },
+                    // The prompt failed: its riders' places go back (services/riderCap.ts).
+                    data: { paymentFailed: true, paymentFailureReason: reason, placeHeldUntil: null },
                 });
             }
             return;

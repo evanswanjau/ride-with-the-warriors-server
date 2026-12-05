@@ -102,7 +102,7 @@ export async function refreshDraft(tx: Tx, entryId: string, event: EventRow) {
     const entry = await tx.registrationGroup.findUniqueOrThrow({ where: { id: entryId } });
     await applyGuardian(tx, entry);
     const rows = await draftRows(tx, entryId);
-    const price = await priceDraft(entry, rows, event);
+    const price = await priceDraft(entry, rows, event, tx);
     await writeDraftPrice(tx, entry, rows.map(r => r.id), price);
     await syncBikeHire(tx, entry, rows, event);
 }

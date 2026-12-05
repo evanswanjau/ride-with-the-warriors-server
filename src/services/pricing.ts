@@ -1,4 +1,4 @@
-import type { PricingCategory } from '../generated/client/index.js';
+import type { PricingCategory, Prisma } from '../generated/client/index.js';
 import type { QuoteRequest, RegistrationPayload } from '../validation/registrationSchemas.js';
 import { prisma } from '../storage/prisma.js';
 import { currentEvent, type EventRow } from './events.js';
@@ -60,8 +60,12 @@ export function clearPricingCache() {
   categoryCache.clear();
 }
 
-/** The pricing categories (prices and bib ranges) of one event year; the current event's by default. */
-export async function getPricingCategories(eventYear?: number): Promise<PricingCategoryRow[]> {
+/**
+ * The pricing categories (prices and bib ranges) of one event year; the current event's by default.
+ * Inside a transaction pass its client: a query on the shared client would need a second
+ * connection while the transaction holds one, and under load every connection ends up waiting.
+ */
+export async function getPricingCategories(eventYear?: number, client: Pick<Prisma.TransactionClient, 'pricingCategory'> = prisma): Promise<PricingCategoryRow[]> {
   const year = eventYear ?? (await currentEvent()).year;
   const now = Date.now();
   const cached = categoryCache.get(year);
@@ -70,7 +74,7 @@ export async function getPricingCategories(eventYear?: number): Promise<PricingC
   }
 
   try {
-    const found = await prisma.pricingCategory.findMany({ where: { eventYear: year }, select: CATEGORY_SELECT, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+    const found = await client.pricingCategory.findMany({ where: { eventYear: year }, select: CATEGORY_SELECT, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
     // priceKes and eventCircuitId are filled by a database trigger on every write; circuitId is
     // the circuit's slug, as the API has always returned it.
     const rows = found.map(({ priceKes, eventCircuit, ...c }) => ({ ...c, circuitId: eventCircuit?.slug ?? '', price: priceKes ?? 0 }));
@@ -152,9 +156,11 @@ export async function buildQuote(input: {
   | { riderDetails: { firstName: string; dob: string } }
   | { teamDetails: { teamName: string } }
   | { familyDetails: { riders: Record<'cubs' | 'champs' | 'tigers', Array<unknown>> } };
+  /** The transaction's client when called inside one (see getPricingCategories). */
+  client?: Pick<Prisma.TransactionClient, 'pricingCategory'>;
 }): Promise<QuoteResult> {
   const event = input.event ?? await currentEvent();
-  const categories = await getPricingCategories(event.year);
+  const categories = await getPricingCategories(event.year, input.client);
   const lineItems: PricingLineItem[] = [];
   const classifications: Classification[] = [];
   let totalAmount = 0;

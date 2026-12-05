@@ -26,6 +26,13 @@ async function lock(tx: Tx, key: string) {
     await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))::text`;
 }
 
+/**
+ * For a transaction that takes a numbering lock. In a burst of payments the transactions queue
+ * on the lock one after another while each holds a connection, so Prisma's defaults (2 s to get
+ * a connection, 5 s to finish) would fail callbacks that only had to wait their turn.
+ */
+export const LOCKED_TX = { maxWait: 20_000, timeout: 30_000 };
+
 /** Holds the bib lock of an event year until the transaction ends (bibs and the rider cap). */
 export const lockBibs = (tx: Tx, year: number) => lock(tx, bibLock(year));
 
@@ -107,52 +114,55 @@ export async function assignBibs(registrationId: string) {
     // A row written before the entry model (or by a script) gets its entry first.
     const linked = await prisma.registration.findUnique({ where: { id: registrationId }, select: { registrationGroupId: true } });
     if (linked && !linked.registrationGroupId) await linkLegacyRow(registrationId);
-    return prisma.$transaction(async (tx) => {
-        const found = await tx.registration.findUnique({ where: { id: registrationId }, select: { eventYear: true } });
-        if (!found) throw new Error('Registration not found');
-        await lockBibs(tx, found.eventYear);
+    return prisma.$transaction(tx => assignBibsIn(tx, registrationId), LOCKED_TX);
+}
 
-        // Read again under the lock.
-        const anchor = (await tx.registration.findUnique({ where: { id: registrationId }, include: { registrationGroup: true } }))!;
-        const entry = anchor.registrationGroup;
-        const rows = entry
-            ? await tx.registration.findMany({
-                where: { registrationGroupId: entry.id },
-                orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }, { id: 'asc' }],
-            })
-            : [anchor];
-        const pending = rows.filter(r => !r.bibNumber && r.status !== 'CANCELLED');
-        if (pending.length === 0) return rows;
+/** assignBibs inside the caller's transaction (the row must already belong to an entry). */
+export async function assignBibsIn(tx: Tx, registrationId: string) {
+    const found = await tx.registration.findUnique({ where: { id: registrationId }, select: { eventYear: true } });
+    if (!found) throw new Error('Registration not found');
+    await lockBibs(tx, found.eventYear);
 
-        const type = entry?.type ?? anchor.type;
-        const eventCircuitId = entry?.eventCircuitId ?? null;
-        const reserved = new Set<string>();
-        const assigned = new Map<string, string>();
+    // Read again under the lock.
+    const anchor = (await tx.registration.findUnique({ where: { id: registrationId }, include: { registrationGroup: true } }))!;
+    const entry = anchor.registrationGroup;
+    const rows = entry
+        ? await tx.registration.findMany({
+            where: { registrationGroupId: entry.id },
+            orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }, { id: 'asc' }],
+        })
+        : [anchor];
+    const pending = rows.filter(r => !r.bibNumber && r.status !== 'CANCELLED');
+    if (pending.length === 0) return rows;
 
-        if (type === 'team') {
-            // One base number for the whole team; members are BASE-1..n in position order.
-            const existingBase = rows.find(r => r.bibNumber)?.bibNumber?.split('-')[0];
-            const base = existingBase ?? await nextBibInRange(tx, anchor.eventYear, anchor.category || 'Team', eventCircuitId, 'team', reserved);
-            if (base) {
-                rows.forEach((r, i) => {
-                    if (!r.bibNumber && r.status !== 'CANCELLED') assigned.set(r.id, `${base}-${i + 1}`);
-                });
-            }
-        } else {
-            for (const r of pending) {
-                const bib = await nextBibInRange(tx, anchor.eventYear, r.category || 'Individual', eventCircuitId, type, reserved);
-                if (bib) {
-                    reserved.add(bib);
-                    assigned.set(r.id, bib);
-                }
+    const type = entry?.type ?? anchor.type;
+    const eventCircuitId = entry?.eventCircuitId ?? null;
+    const reserved = new Set<string>();
+    const assigned = new Map<string, string>();
+
+    if (type === 'team') {
+        // One base number for the whole team; members are BASE-1..n in position order.
+        const existingBase = rows.find(r => r.bibNumber)?.bibNumber?.split('-')[0];
+        const base = existingBase ?? await nextBibInRange(tx, anchor.eventYear, anchor.category || 'Team', eventCircuitId, 'team', reserved);
+        if (base) {
+            rows.forEach((r, i) => {
+                if (!r.bibNumber && r.status !== 'CANCELLED') assigned.set(r.id, `${base}-${i + 1}`);
+            });
+        }
+    } else {
+        for (const r of pending) {
+            const bib = await nextBibInRange(tx, anchor.eventYear, r.category || 'Individual', eventCircuitId, type, reserved);
+            if (bib) {
+                reserved.add(bib);
+                assigned.set(r.id, bib);
             }
         }
+    }
 
-        for (const [id, bibNumber] of assigned) {
-            await tx.registration.update({ where: { id }, data: { bibNumber } });
-        }
-        return rows.map(r => ({ ...r, bibNumber: r.bibNumber ?? assigned.get(r.id) ?? null }));
-    });
+    for (const [id, bibNumber] of assigned) {
+        await tx.registration.update({ where: { id }, data: { bibNumber } });
+    }
+    return rows.map(r => ({ ...r, bibNumber: r.bibNumber ?? assigned.get(r.id) ?? null }));
 }
 
 // ─── Raffle tickets ──────────────────────────────────────────────────────────
@@ -220,6 +230,6 @@ async function assignTicketNumbersForYear(ticketIds: string[], eventYear: number
             await tx.raffleTicket.update({ where: { id }, data: { ticketNumber } });
         }
         return tickets.map(t => ({ ...t, ticketNumber: t.ticketNumber ?? assigned.get(t.id) ?? null }));
-    });
+    }, LOCKED_TX);
 }
 

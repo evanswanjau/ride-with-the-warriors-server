@@ -6,6 +6,9 @@
  *
  * - A new unpaid entry is refused once the paid riders reach the cap.
  * - A payment prompt (or an entry that is free) is refused when its riders do not fit.
+ * - While a prompt is out, its riders hold their places for PLACE_HOLD_MS (holdPlaces), so 200
+ *   people paying at the same moment cannot take more places than the cap: the others are
+ *   refused before any money is asked for. A failed prompt gives the places back at once.
  * - A payment that succeeds anyway (money was taken) is still settled; it is logged.
  */
 import type { Prisma } from '../generated/client/index.js';
@@ -16,11 +19,16 @@ type Tx = Prisma.TransactionClient;
 
 export const PAID_RIDER_STATUSES = ['PAID', 'CONFIRMED', 'COMPLEMENTARY'] as const;
 
+/** An M-Pesa prompt times out after about a minute; a late answer is still settled. */
+export const PLACE_HOLD_MS = 3 * 60_000;
+
 export class RiderCapReachedError extends Error {
     status = 409;
     code = 'RIDER_CAP_REACHED';
-    constructor(public cap: number) {
-        super(`This event is full: all ${cap} places are taken.`);
+    constructor(public cap: number, held = false) {
+        super(held
+            ? 'All the places left are being paid for right now. If a payment does not go through, a place frees up: try again in a few minutes.'
+            : `This event is full: all ${cap} places are taken.`);
     }
 }
 
@@ -43,4 +51,33 @@ export async function assertRoom(tx: Tx, event: { year: number; riderCap: number
     await lockBibs(tx, event.year);
     const paid = await paidRiders(tx, event.year);
     if (paid >= event.riderCap || paid + riders > event.riderCap) throw new RiderCapReachedError(event.riderCap);
+}
+
+/** Riders of other unpaid entries whose payment prompt holds their places now. */
+function heldRiders(tx: Tx, eventYear: number, exceptEntryId: string, now: Date): Promise<number> {
+    return tx.registration.count({
+        where: {
+            eventYear, status: 'UNPAID',
+            registrationGroup: { id: { not: exceptEntryId }, status: 'UNPAID', placeHeldUntil: { gt: now } },
+        },
+    });
+}
+
+/**
+ * Before a payment prompt: under the bib lock, refuses when the entry's riders do not fit next
+ * to the paid riders and the places other prompts hold, else holds the places for this entry.
+ */
+export async function holdPlaces(
+    tx: Tx, event: { year: number; riderCap: number | null }, entryId: string, riders: number, now = new Date(),
+): Promise<void> {
+    if (event.riderCap === null) return;
+    await assertRoom(tx, event, riders);
+    const held = await heldRiders(tx, event.year, entryId, now);
+    if (await paidRiders(tx, event.year) + held + riders > event.riderCap) throw new RiderCapReachedError(event.riderCap, true);
+    await tx.registrationGroup.update({ where: { id: entryId }, data: { placeHeldUntil: new Date(now.getTime() + PLACE_HOLD_MS) } });
+}
+
+/** The prompt failed or was refused: the places go back at once. */
+export async function releasePlaces(entryId: string): Promise<void> {
+    await prisma.registrationGroup.updateMany({ where: { id: entryId, placeHeldUntil: { not: null } }, data: { placeHeldUntil: null } });
 }
