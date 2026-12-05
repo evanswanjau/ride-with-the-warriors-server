@@ -25,6 +25,7 @@ vi.mock('../../services/emailService.js', async (importOriginal) => ({
 import { prisma } from '../../storage/prisma.js';
 import { sendConfirmationEmail } from '../../services/emailService.js';
 import { adult, callback, cleanEntries, login, PHONE, request } from '../fixtures/entryFlows.js';
+import { reviewMilitary } from '../../services/registrations/militaryReview.js';
 
 const hasDb = !!process.env.DATABASE_URL;
 
@@ -209,11 +210,13 @@ describe.skipIf(!hasDb)('Saved drafts', () => {
         });
     });
 
-    it('a free entry (military, free when declared) is confirmed without paying', async () => {
+    it('a free entry (military, once an admin approves it) is confirmed without paying', async () => {
         const { headers } = await login();
         const draft = await startDraft(headers);
         const add = await request.post('/api/v1/entries/draft/riders').set(headers).send({ rider: adult({ isMilitary: true, serviceNumber: 'KA123' }) });
-        expect(add.body.draft.pricing.totalAmount).toBe(0);
+        expect(add.body.draft.military).toEqual({ status: 'PENDING', note: null });
+        await reviewMilitary(add.body.draft.riders[0].id, 'approve', 'admin@test.local');
+        expect((await request.get('/api/v1/entries/draft').set(headers)).body.draft.pricing.totalAmount).toBe(0);
         const push = await request.post('/api/v1/registrations/pay/stk-push').set(headers).send({ entryId: draft.id, phoneNumber: PHONE });
         expect(push.body.error.code).toBe('NO_PAYMENT_NEEDED');
         const confirm = await request.post('/api/v1/entries/draft/confirm').set(headers);

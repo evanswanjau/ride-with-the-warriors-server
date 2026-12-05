@@ -103,6 +103,12 @@ model RegistrationGroup {
   paymentFailureReason String?
   /// While a payment prompt is out, its riders hold their places until this time (services/riderCap.ts).
   placeHeldUntil       DateTime?
+  /// Military entries need an admin's approval before they are free: null (not claimed), PENDING,
+  /// APPROVED or REJECTED (services/registrations/militaryReview.ts). 2026 entries stay null.
+  militaryReview       String?
+  militaryReviewedAt   DateTime?
+  militaryReviewedBy   String?
+  militaryReviewNote   String?
   // Price quote at registration time (lineItems, totalAmount) and the categories it used.
   pricing              Json?
   classifications      Json?
@@ -134,6 +140,7 @@ model RegistrationGroup {
   @@index([accountId, eventYear])
   @@index([eventYear, status])
   @@index([eventYear, placeHeldUntil])
+  @@index([eventYear, militaryReview])
   @@index([eventCircuitId])
 }
 

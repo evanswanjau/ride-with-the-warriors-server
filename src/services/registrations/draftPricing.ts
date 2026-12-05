@@ -4,7 +4,7 @@
  * Categories are never typed: an individual's comes from their age on ride day, a team's is the
  * circuit's team category, and a family rider's (Cubs, Champs, Parent) from their date of birth.
  * The price itself comes from buildQuote (services/pricing.ts), the one place the rules live,
- * including the military rule (free when declared).
+ * including the military rule (free only once an admin approves it).
  */
 import { Prisma } from '../../generated/client/index.js';
 import { buildQuote, calculateAge, type Classification, type PricingResult } from '../pricing.js';
@@ -19,7 +19,7 @@ export const ageOnRideDay = (dob: string | null, event: Pick<EventRow, 'date'>) 
 
 export type PricedRider = { id: string; dob: string | null; isMilitary: boolean; service: string | null; rank: string | null; serviceNumber: string | null; firstName: string };
 
-type DraftEntry = { type: string; circuitId: string; teamName: string | null; hireBike: boolean; declaredMilitary: boolean };
+type DraftEntry = { type: string; circuitId: string; teamName: string | null; hireBike: boolean; declaredMilitary: boolean; militaryReview: string | null };
 
 export type DraftPrice = {
     pricing: PricingResult | null;
@@ -35,7 +35,7 @@ export type DraftPrice = {
 export async function priceDraft(entry: DraftEntry, riders: PricedRider[], event: Pick<EventRow, 'year' | 'bikeHirePrice' | 'date'>, client?: Tx): Promise<DraftPrice> {
     const unpriced: DraftPrice = { pricing: null, classifications: [], riders: riders.map(r => ({ id: r.id, category: null, amount: 0 })) };
     if (riders.length === 0) return unpriced;
-    const base = { event, circuitId: entry.circuitId, client };
+    const base = { event, circuitId: entry.circuitId, client, militaryApproved: entry.militaryReview === 'APPROVED' };
 
     if (entry.type === 'individual') {
         const r = riders[0];

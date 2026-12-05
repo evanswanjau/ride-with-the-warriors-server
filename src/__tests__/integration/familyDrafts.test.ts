@@ -24,6 +24,7 @@ vi.mock('../../services/emailService.js', async (importOriginal) => ({
 
 import { prisma } from '../../storage/prisma.js';
 import { callback, cleanEntries, login, PHONE, request } from '../fixtures/entryFlows.js';
+import { reviewMilitary } from '../../services/registrations/militaryReview.js';
 
 const hasDb = !!process.env.DATABASE_URL;
 
@@ -84,11 +85,14 @@ describe.skipIf(!hasDb)('Family drafts', () => {
         expect(add.body.draft.missing.map((m: { code: string }) => m.code)).toContain('MISSING_RELATIONSHIP');
     });
 
-    it('a military guardian: the riding parent is free, children pay (as in 2026)', async () => {
+    it('a military guardian, once approved: the riding parent is free, children pay (as in 2026)', async () => {
         const { headers } = await family({ relationship: 'Father', phone: '0722000111' }, { isMilitary: true });
         await request.post('/api/v1/entries/draft/riders').set(headers).send({ rider: child('Amani', '2017-09-01') });
         const add = await request.post('/api/v1/entries/draft/riders').set(headers).send({ rider: child('Dad', '1980-01-01') });
-        expect(add.body.draft.pricing.totalAmount).toBe(1000);
+        expect(add.body.draft.pricing.totalAmount).toBe(3000);
+        expect(add.body.draft.military.status).toBe('PENDING');
+        await reviewMilitary(add.body.draft.riders[0].id, 'approve', 'admin@test.local');
+        expect((await request.get('/api/v1/entries/draft').set(headers)).body.draft.pricing.totalAmount).toBe(1000);
     });
 
     it('pays for three children in one prompt and numbers them', async () => {
