@@ -17,12 +17,19 @@ export const PAID_RIDER = ['PAID', 'CONFIRMED', 'COMPLEMENTARY'] as const;
 /** Colours for the circuits in display order (charts only). */
 const CIRCUIT_COLORS = ['#4caf50', '#22c55e', '#f59e0b', '#38bdf8', '#a855f7', '#ef4444'];
 
-/** SQL: the event year a payment belongs to (its entry, donation, bike hire or first ticket). */
-const PAYMENT_YEAR = Prisma.sql`COALESCE(
-    (SELECT g."eventYear" FROM "RegistrationGroup" g WHERE g."id" = p."registrationGroupId"),
-    (SELECT d."eventYear" FROM "Donation" d WHERE d."id" = p."donationId"),
-    (SELECT b."eventYear" FROM "BikeHire" b WHERE b."id" = p."bikeHireId"),
-    (SELECT MIN(t."eventYear") FROM "PaymentRaffleTicket" j JOIN "RaffleTicket" t ON t."id" = j."raffleTicketId" WHERE j."paymentId" = p."id"))`;
+/**
+ * SQL: joins that give each payment `p` its event year as py."year" (its entry, donation, bike
+ * hire or first ticket). Joins, not a subquery per payment: on the 2026 data the recent-payments
+ * query went from about 90 ms to 20 ms (docs/PHASE7_LOAD_AND_SPEED.md).
+ */
+const PAYMENT_YEAR_JOIN = Prisma.sql`
+    LEFT JOIN "RegistrationGroup" pyg ON pyg."id" = p."registrationGroupId"
+    LEFT JOIN "Donation" pyd ON pyd."id" = p."donationId"
+    LEFT JOIN "BikeHire" pyb ON pyb."id" = p."bikeHireId"
+    LEFT JOIN LATERAL (
+        SELECT MIN(t."eventYear") AS "eventYear" FROM "PaymentRaffleTicket" j JOIN "RaffleTicket" t ON t."id" = j."raffleTicketId" WHERE j."paymentId" = p."id"
+    ) pyt ON TRUE`;
+const PAYMENT_YEAR = Prisma.sql`COALESCE(pyg."eventYear", pyd."eventYear", pyb."eventYear", pyt."eventYear")`;
 
 const yearSql = (year: number | undefined, col: Prisma.Sql) => (year ? Prisma.sql`AND ${col} = ${year}` : Prisma.empty);
 
@@ -77,7 +84,7 @@ export async function dailyStats(year: number | undefined, from: Date, to: Date)
         FROM generate_series(${from}::date, ${to}::date, '1 day'::interval) AS d(day)
         LEFT JOIN (
             SELECT DATE(p."createdAt") AS day, SUM(p."amountKes") AS revenue
-            FROM "Payment" p
+            FROM "Payment" p ${year ? PAYMENT_YEAR_JOIN : Prisma.empty}
             WHERE p."state" = 'PAID' AND p."createdAt" >= ${from} ${yearSql(year, PAYMENT_YEAR)}
             GROUP BY 1
         ) p ON p.day = d.day
@@ -151,7 +158,7 @@ export function recentActivity(year: number | undefined) {
         }),
         prisma.$queryRaw<{ amount: number; status: string; phone: string | null; createdAt: Date; registrationId: string | null }[]>`
             SELECT p."amountKes" AS amount, p."state"::TEXT AS status, p."phone", p."createdAt", p."registrationId"
-            FROM "Payment" p WHERE TRUE ${yearSql(year, PAYMENT_YEAR)}
+            FROM "Payment" p ${year ? PAYMENT_YEAR_JOIN : Prisma.empty} WHERE TRUE ${yearSql(year, PAYMENT_YEAR)}
             ORDER BY p."createdAt" DESC LIMIT 10`,
         prisma.raffleTicket.findMany({
             where, take: 10, orderBy: { createdAt: 'desc' },

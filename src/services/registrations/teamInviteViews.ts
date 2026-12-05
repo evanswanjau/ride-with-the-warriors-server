@@ -1,6 +1,6 @@
 /**
- * Read-only views of team invites: what the captain sees on the draft, and what the admin can
- * show on a registration (inviteStatusForEntry). Writing is in teamInvites.ts.
+ * Read-only views of team invites: what the captain sees on the draft. Writing is in
+ * teamInvites.ts.
  */
 import { prisma } from '../../storage/prisma.js';
 
@@ -25,11 +25,4 @@ export function pendingInvitesOf(entryId: string) {
         select: { id: true, firstName: true },
         take: 50,
     });
-}
-
-/** For the admin registration page: how many invites of the entry are waiting, joined, withdrawn. */
-export async function inviteStatusForEntry(entryId: string) {
-    const counts = await prisma.teamInvite.groupBy({ by: ['status'], where: { entryId }, _count: { _all: true } });
-    const of = (s: string) => counts.find(c => c.status === s)?._count._all ?? 0;
-    return { pending: of('PENDING'), joined: of('ACCEPTED'), revoked: of('REVOKED') };
 }

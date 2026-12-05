@@ -260,4 +260,3 @@ export async function entryView(entryId: string, event: EventRow) {
     };
 }
 
-export type EntryView = Awaited<ReturnType<typeof entryView>>;

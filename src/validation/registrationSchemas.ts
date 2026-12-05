@@ -218,11 +218,8 @@ export const quoteRequestSchema = z
 
 export type QuoteRequest = z.infer<typeof quoteRequestSchema>;
 
-
 export type RiderDetails = z.infer<typeof riderDetailsSchema>;
-export type TeamMember = z.infer<typeof teamMemberSchema>;
 export type TeamDetails = z.infer<typeof teamDetailsSchema>;
-export type JuniorRider = z.infer<typeof juniorRiderSchema>;
 export type FamilyDetails = z.infer<typeof familyDetailsSchema>;
 
 /**
