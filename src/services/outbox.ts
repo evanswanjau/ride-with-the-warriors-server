@@ -35,7 +35,6 @@ export type EmailPayload = {
     from?: string; to: string | string[]; cc?: string | string[]; bcc?: string | string[]; replyTo?: string;
     subject?: string; text?: string; html?: string; attachments?: SerializedAttachment[];
 };
-export type SmsPayload = { message: string };
 
 /** Delay before attempt n+1, indexed by the number of attempts made so far minus one. */
 export const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 30 * 60_000, 2 * 3600_000];

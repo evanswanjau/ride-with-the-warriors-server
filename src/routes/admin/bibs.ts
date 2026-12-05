@@ -94,7 +94,7 @@ adminBibsRouter.post('/generate/start', requireAdmin, async (req: AuthenticatedR
         const jobId = randomUUID();
         jobs.set(jobId, { status: 'generating', processed: 0, total: bibs.length, filename, createdAt: Date.now() });
 
-        const siteUrl = process.env.SITE_URL || process.env.FRONTEND_URL || 'https://ridewiththewarriors.com';
+        const siteUrl = process.env.SITE_URL || 'https://ridewiththewarriors.com';
 
         // Run generation asynchronously — do not await
         generateBibPdf(bibs, siteUrl, (processed, total) => {
