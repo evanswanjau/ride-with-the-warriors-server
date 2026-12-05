@@ -34,7 +34,9 @@ export const prisma = new Proxy({} as PrismaClient, {
       // Scripts and local runs can never reach the live database (see src/config.ts).
       assertNotLiveDatabase();
       const adapter = new PrismaPg(new pg.Pool(poolOptions()));
-      _prisma = new PrismaClient({ adapter });
+      // Under a burst of registrations transactions wait their turn for a connection; Prisma's
+      // 2 s default turned that wait into errors. Numbering transactions allow longer (LOCKED_TX).
+      _prisma = new PrismaClient({ adapter, transactionOptions: { maxWait: 10_000, timeout: 15_000 } });
     }
     return Reflect.get(_prisma, prop, receiver);
   }

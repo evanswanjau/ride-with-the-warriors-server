@@ -40,6 +40,7 @@
     "db:check-anon": "dotenv -e .env.stack -- tsx src/scripts/checkAnonymised.ts",
     "repair:paid": "tsx src/scripts/repairPaidRegistrations.ts",
     "check:data": "tsx src/scripts/checkNumbering.ts --check",
+    "load:test": "tsx src/scripts/loadTest.ts",
     "backfill:riders": "tsx src/scripts/backfillRiderModel.ts",
     "backfill:relational": "tsx src/scripts/backfillRelationalModel.ts",
     "db:test:prepare": "dotenv -e .env.test -- node scripts/assert-local-db.mjs && dotenv -e .env.test -- prisma migrate reset --force && dotenv -e .env.test -- tsx prisma/seed.ts",

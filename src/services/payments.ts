@@ -260,6 +260,10 @@ export async function settlePayment(o: PaymentOutcome): Promise<SettleResult> {
         },
     });
     if (moved.count === 0) {
+        // A repeated success runs the effects again. Each step is conditional (only an UNPAID entry
+        // is paid, a numbered rider keeps the bib, confirmations are de-duplicated), so this does
+        // nothing when they ran, and finishes them when the first callback failed half way.
+        if (o.success && payment.status === 'PAID') await sendRightAway(() => applySuccess(payment, purpose, receipt, { repeat: true }));
         console.log(`[Payments] ${o.ref}: already ${payment.status}; ${o.success ? 'success' : 'failure'} callback ignored`);
         return 'ignored';
     }

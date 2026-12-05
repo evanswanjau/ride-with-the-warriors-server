@@ -12,7 +12,8 @@ import { prisma } from '../../storage/prisma.js';
 import { paymentGateway } from '../paymentGateway.js';
 import { beginAttempt, recordAttempt } from '../payments.js';
 import { eventForYear, type EventRow } from '../events.js';
-import { assertRoom, RiderCapReachedError } from '../riderCap.js';
+import { assertRoom, holdPlaces, releasePlaces, RiderCapReachedError } from '../riderCap.js';
+import { LOCKED_TX } from '../numbering.js';
 import { amountDue } from './entries.js';
 import { settleEntryPaid } from './settlement.js';
 import { sendRightAway } from '../outbox.js';
@@ -41,10 +42,10 @@ export async function startEntryPayment(entry: RegistrationGroup, riderId: strin
     const amount = amountDue(entry);
     if (entry.draftKey && amount === 0) return refusal(409, 'NO_PAYMENT_NEEDED', 'This entry is free. Confirm it instead of paying.');
 
-    // No money is asked for riders who no longer fit (another entry took the last places).
+    // No money is asked for riders who no longer fit (paid, or held by another prompt that is out).
     try {
         const riders = await prisma.registration.count({ where: { registrationGroupId: entry.id, status: { not: 'CANCELLED' } } });
-        await prisma.$transaction(tx => assertRoom(tx, event, riders));
+        await prisma.$transaction(tx => holdPlaces(tx, event, entry.id, riders), LOCKED_TX);
     } catch (err) {
         if (err instanceof RiderCapReachedError) return refusal(409, err.code, err.message);
         throw err;
@@ -67,6 +68,7 @@ export async function startEntryPayment(entry: RegistrationGroup, riderId: strin
     // ─────────────────────────────────────────────────────────────────────────────
 
     if (await beginAttempt(target) === 'busy') {
+        // The prompt already out keeps the hold it took (holdPlaces only extended it).
         return refusal(409, 'PAYMENT_IN_PROGRESS', 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.');
     }
 
@@ -84,6 +86,7 @@ export async function startEntryPayment(entry: RegistrationGroup, riderId: strin
             return { status: 200, body: { success: true, transactionReference: ref, message: result.message || 'M-Pesa prompt sent to your phone.' } };
         }
         console.error('[STK Push] Payment Failed Response:', result);
+        await releasePlaces(entry.id);
         // Record the failed attempt with no checkoutRequestId
         try {
             await prisma.payment.create({
@@ -95,6 +98,7 @@ export async function startEntryPayment(entry: RegistrationGroup, riderId: strin
         return refusal(500, 'PAYMENT_FAILED', result.message || 'Failed to trigger M-Pesa prompt.');
     } catch (err) {
         console.error('[STK Push] Error:', err);
+        await releasePlaces(entry.id).catch(() => undefined);
         return refusal(500, 'INTERNAL', (err as Error).message || 'Payment initiation failed');
     }
 }

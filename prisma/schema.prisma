@@ -101,6 +101,8 @@ model RegistrationGroup {
   // cleared when a new prompt starts or the entry is paid.
   paymentFailed        Boolean            @default(false)
   paymentFailureReason String?
+  /// While a payment prompt is out, its riders hold their places until this time (services/riderCap.ts).
+  placeHeldUntil       DateTime?
   // Price quote at registration time (lineItems, totalAmount) and the categories it used.
   pricing              Json?
   classifications      Json?
@@ -131,6 +133,7 @@ model RegistrationGroup {
 
   @@index([accountId, eventYear])
   @@index([eventYear, status])
+  @@index([eventYear, placeHeldUntil])
   @@index([eventCircuitId])
 }
 
