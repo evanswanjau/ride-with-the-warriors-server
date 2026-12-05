@@ -158,8 +158,14 @@ export async function buildQuote(input: {
   | { familyDetails: { riders: Record<'cubs' | 'champs' | 'tigers', Array<unknown>> } };
   /** The transaction's client when called inside one (see getPricingCategories). */
   client?: Pick<Prisma.TransactionClient, 'pricingCategory'>;
+  /**
+   * An admin approved the entry as military (services/registrations/militaryReview.ts). Military
+   * details alone (rank, service, a ticked box) no longer make an entry free.
+   */
+  militaryApproved?: boolean;
 }): Promise<QuoteResult> {
   const event = input.event ?? await currentEvent();
+  const militaryFree = input.militaryApproved === true;
   const categories = await getPricingCategories(event.year, input.client);
   const lineItems: PricingLineItem[] = [];
   const classifications: Classification[] = [];
@@ -171,7 +177,7 @@ export async function buildQuote(input: {
     const age = calculateAge(rider.dob, event.date ?? null);
     const classification = getClassification(categories, input.circuitId, 'individual', age);
 
-    const isMilitary = rider.isMilitary || !!rider.service || !!rider.rank || !!rider.serviceNumber;
+    const isMilitary = militaryFree && (rider.isMilitary || !!rider.service || !!rider.rank || !!rider.serviceNumber);
     const individualPrice = isMilitary ? 0 : classification.price;
     totalAmount = individualPrice;
 
@@ -187,12 +193,13 @@ export async function buildQuote(input: {
     const team = (input.payload as { teamDetails: { teamName: string; isMilitary?: boolean } }).teamDetails;
     const classification = getClassification(categories, input.circuitId, 'team');
     
-    const teamPrice = (input.payload as RegistrationPayload).teamDetails?.isMilitary ? 0 : classification.price;
+    const teamMilitary = militaryFree && !!team.isMilitary;
+    const teamPrice = teamMilitary ? 0 : classification.price;
     totalAmount = teamPrice;
     
     classifications.push(classification);
     lineItems.push({
-      label: `Team: ${team.teamName}${(input.payload as RegistrationPayload).teamDetails?.isMilitary ? ' (Military)' : ''}`,
+      label: `Team: ${team.teamName}${teamMilitary ? ' (Military)' : ''}`,
       amount: teamPrice,
       category: classification.category,
       regRange: classification.regRange,
@@ -205,6 +212,7 @@ export async function buildQuote(input: {
         riders: Record<'cubs' | 'champs' | 'tigers', Array<unknown>> 
       };
     }).familyDetails;
+    const guardianMilitary = militaryFree && !!family.guardian.isMilitary;
 
     for (const catId of ['cubs', 'champs', 'tigers'] as const) {
       const riders = family.riders[catId] ?? [];
@@ -216,7 +224,7 @@ export async function buildQuote(input: {
       // If it's a family registration and the guardian is military, 
       // the 'tigers' (Parent) category should be free for the primary parent.
       // In the current logic, 'tigers' contains the parent if they ride.
-      if (catId === 'tigers' && family.guardian.isMilitary) {
+      if (catId === 'tigers' && guardianMilitary) {
         // Assume there's only one riding parent in tigers usually, 
         // or just subtract one parent's price.
         amount = Math.max(0, (riders.length - 1) * classification.price);
@@ -225,7 +233,7 @@ export async function buildQuote(input: {
       totalAmount += amount;
       classifications.push(classification);
       lineItems.push({
-        label: `${classification.category} (x${riders.length})${catId === 'tigers' && family.guardian.isMilitary ? ' [Military Parent Free]' : ''}`,
+        label: `${classification.category} (x${riders.length})${catId === 'tigers' && guardianMilitary ? ' [Military Parent Free]' : ''}`,
         amount,
         count: riders.length,
         category: classification.category,

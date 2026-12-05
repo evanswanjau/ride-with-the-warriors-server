@@ -2,7 +2,7 @@ import { Router, type Response } from 'express';
 import type { Prisma } from '../../generated/client/index.js';
 import { prisma } from '../../storage/prisma.js';
 import { z } from 'zod';
-import { requireAdmin, AuthenticatedRequest } from '../../middleware/auth.js';
+import { requireAdmin, requireRole, AuthenticatedRequest } from '../../middleware/auth.js';
 import { writeAudit } from '../../middleware/adminAudit.js';
 import { getRider, OLD_RIDER_COLUMNS, setEntryStatus } from '../../services/registrations/entries.js';
 import {
@@ -10,6 +10,7 @@ import {
 } from '../../services/adminRegistrations.js';
 import { yearParam } from '../../services/events.js';
 import { registrationTotals } from '../../services/dashboardStats.js';
+import { MilitaryReviewError, militaryEntries, reviewMilitary } from '../../services/registrations/militaryReview.js';
 
 export const adminRegistrationsRouter = Router();
 
@@ -217,6 +218,39 @@ adminRegistrationsRouter.post('/:id/refund-notes', requireAdmin, action(async (r
     await audit(req, 'refund-note', req.params.id, { note: note.note, amountKes: note.amountKes });
     res.status(201).json({ note });
 }));
+
+// Military entries wait for an admin (services/registrations/militaryReview.ts).
+// GET ?year=2027&status=PENDING|APPROVED|REJECTED (PENDING by default) lists entries with their riders.
+const militaryListSchema = z.object({
+    year: z.coerce.number().int().min(2000).max(2100).optional(),
+    status: z.enum(['PENDING', 'APPROVED', 'REJECTED']).default('PENDING'),
+});
+adminRegistrationsRouter.get('/military', requireAdmin, action(async (req, res) => {
+    const q = militaryListSchema.safeParse(req.query ?? {});
+    if (!q.success) return invalid(res, q.error);
+    const year = q.data.year ?? (await prisma.event.findFirst({ orderBy: { year: 'desc' }, select: { year: true } }))?.year ?? new Date().getFullYear();
+    res.json({ year, status: q.data.status, entries: await militaryEntries(year, q.data.status) });
+}));
+
+// POST { decision: 'approve' | 'reject', note? } on any rider of the entry. Approving makes the
+// entry free (the rider then confirms it); rejecting prices it normally and shows the note.
+const militarySchema = z.object({
+    decision: z.enum(['approve', 'reject']),
+    note: z.string().trim().max(500).optional(),
+}).strict().refine(v => v.decision === 'approve' || !!v.note, { message: 'Say why the military entry is not accepted', path: ['note'] });
+adminRegistrationsRouter.post('/:id/military', requireAdmin, requireRole('admin'), async (req: AuthenticatedRequest, res) => {
+    const body = militarySchema.safeParse(req.body ?? {});
+    if (!body.success) return invalid(res, body.error);
+    try {
+        const entry = await reviewMilitary(req.params.id, body.data.decision, req.admin!.email, body.data.note);
+        await audit(req, `military-${body.data.decision}`, req.params.id, { entry: entry.id, note: body.data.note ?? null });
+        res.json({ entry });
+    } catch (err) {
+        if (err instanceof MilitaryReviewError) return res.status(err.status).json({ error: { code: err.code, message: err.message } });
+        console.error('[Admin] Military review failed:', err);
+        res.status(500).json({ error: { code: 'INTERNAL', message: 'Something went wrong. Try again.' } });
+    }
+});
 
 adminRegistrationsRouter.get('/:id/history', requireAdmin, action(async (req, res) => {
     res.json(await registrationHistory(req.params.id));
