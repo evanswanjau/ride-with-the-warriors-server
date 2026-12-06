@@ -27,13 +27,28 @@ export const PAID_RIDER_STATUSES = ['PAID', 'CONFIRMED', 'COMPLEMENTARY'] as con
  */
 export const PLACE_HOLD_MS = 30 * 60_000;
 
+/** The event is full: paid riders take every place. */
 export class RiderCapReachedError extends Error {
     status = 409;
     code = 'RIDER_CAP_REACHED';
-    constructor(public cap: number, held = false) {
-        super(held
-            ? 'All the places left are being paid for right now. If a payment does not go through, a place frees up: try again in a few minutes.'
-            : `This event is full: all ${cap} places are taken.`);
+    constructor(public cap: number) {
+        super(`This event is full: all ${cap} places are taken.`);
+    }
+}
+
+/**
+ * Not full, but the places left are held by other riders' open M-Pesa prompts. Answered as
+ * 409 { error: { code: 'PLACES_HELD', message, details: { retryAfterSeconds } } }, where
+ * retryAfterSeconds is the time until the earliest of those holds ends.
+ */
+export class PlacesHeldError extends Error {
+    status = 409;
+    code = 'PLACES_HELD';
+    constructor(public retryAfterSeconds: number) {
+        super('All the places left are being paid for right now. If a payment does not go through, a place frees up: try again in a few minutes.');
+    }
+    get details() {
+        return { retryAfterSeconds: this.retryAfterSeconds };
     }
 }
 
@@ -58,19 +73,26 @@ export async function assertRoom(tx: Tx, event: { year: number; riderCap: number
     if (paid >= event.riderCap || paid + riders > event.riderCap) throw new RiderCapReachedError(event.riderCap);
 }
 
+const heldEntries = (eventYear: number, exceptEntryId: string, now: Date) =>
+    ({ eventYear, id: { not: exceptEntryId }, status: 'UNPAID' as const, placeHeldUntil: { gt: now } });
+
 /** Riders of other unpaid entries whose payment prompt holds their places now. */
 function heldRiders(tx: Tx, eventYear: number, exceptEntryId: string, now: Date): Promise<number> {
     return tx.registration.count({
-        where: {
-            eventYear, status: 'UNPAID',
-            registrationGroup: { id: { not: exceptEntryId }, status: 'UNPAID', placeHeldUntil: { gt: now } },
-        },
+        where: { eventYear, status: 'UNPAID', registrationGroup: heldEntries(eventYear, exceptEntryId, now) },
     });
 }
 
+/** Seconds until the earliest of those holds ends (at least 1). */
+async function secondsUntilAHoldEnds(tx: Tx, eventYear: number, exceptEntryId: string, now: Date): Promise<number> {
+    const { _min } = await tx.registrationGroup.aggregate({ where: heldEntries(eventYear, exceptEntryId, now), _min: { placeHeldUntil: true } });
+    const ends = _min.placeHeldUntil?.getTime() ?? now.getTime();
+    return Math.max(1, Math.ceil((ends - now.getTime()) / 1000));
+}
+
 /**
- * Under the bib lock: refuses when the entry's riders do not fit next to the paid riders and the
- * places other entries' prompts hold.
+ * Under the bib lock: refuses when the entry's riders do not fit next to the paid riders
+ * (RiderCapReachedError) or only next to the places other entries' prompts hold (PlacesHeldError).
  */
 export async function assertRoomWithHolds(
     tx: Tx, event: { year: number; riderCap: number | null }, entryId: string, riders: number, now = new Date(),
@@ -78,7 +100,9 @@ export async function assertRoomWithHolds(
     if (event.riderCap === null) return;
     await assertRoom(tx, event, riders);
     const held = await heldRiders(tx, event.year, entryId, now);
-    if (await paidRiders(tx, event.year) + held + riders > event.riderCap) throw new RiderCapReachedError(event.riderCap, true);
+    if (await paidRiders(tx, event.year) + held + riders > event.riderCap) {
+        throw new PlacesHeldError(await secondsUntilAHoldEnds(tx, event.year, entryId, now));
+    }
 }
 
 /** Before a payment prompt: assertRoomWithHolds, then holds the places for this entry. */

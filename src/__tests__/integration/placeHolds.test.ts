@@ -23,6 +23,9 @@ import { prisma } from '../../storage/prisma.js';
 import { PLACE_HOLD_MS } from '../../services/riderCap.js';
 import { EXPIRE_AFTER_MS, finishPaidEntries } from '../../services/payments.js';
 import { reviewMilitary } from '../../services/registrations/militaryReview.js';
+import { createEntry } from '../../services/registrations/entries.js';
+import type { ValidPayload } from '../../validation/registrationSchemas.js';
+import type { PricingResult } from '../../services/pricing.js';
 import { adult, callback, cleanEntries, login, request } from '../fixtures/entryFlows.js';
 
 const hasDb = !!process.env.DATABASE_URL;
@@ -63,8 +66,14 @@ describe.skipIf(!hasDb)('Place holds while paying', () => {
         expect((await pay(first)).status).toBe(200);
         const refused = await pay(second);
         expect(refused.status).toBe(409);
-        expect(refused.body.error.code).toBe('RIDER_CAP_REACHED');
-        expect(refused.body.error.message).toMatch(/being paid for/);
+        expect(refused.body.error).toEqual({
+            code: 'PLACES_HELD',
+            message: expect.stringMatching(/being paid for/),
+            details: { retryAfterSeconds: expect.any(Number) },
+        });
+        // Until the first prompt's hold ends (30 minutes).
+        expect(refused.body.error.details.retryAfterSeconds).toBeGreaterThan(PLACE_HOLD_MS / 1000 - 60);
+        expect(refused.body.error.details.retryAfterSeconds).toBeLessThanOrEqual(PLACE_HOLD_MS / 1000);
         expect(dtb.refs).toHaveLength(1);
     });
 
@@ -73,7 +82,7 @@ describe.skipIf(!hasDb)('Place holds while paying', () => {
         const drafts = await Promise.all([0, 1, 2, 3, 4].map(() => readyDraft()));
         const answers = await Promise.all(drafts.map(pay));
         expect(answers.filter(a => a.status === 200)).toHaveLength(2);
-        expect(answers.filter(a => a.status === 409 && a.body.error.code === 'RIDER_CAP_REACHED')).toHaveLength(3);
+        expect(answers.filter(a => a.status === 409 && a.body.error.code === 'PLACES_HELD')).toHaveLength(3);
         await Promise.all(dtb.refs.map(ref => callback(ref, 'success')));
         expect(await prisma.registration.count({ where: { status: 'PAID' } })).toBe(2);
     });
@@ -135,7 +144,8 @@ describe.skipIf(!hasDb)('Place holds while paying', () => {
         await reviewMilitary(add.body.draft.riders[0].id, 'approve', 'admin@test.local');
         const confirm = await request.post('/api/v1/entries/draft/confirm').set(headers);
         expect(confirm.status).toBe(409);
-        expect(confirm.body.error.code).toBe('RIDER_CAP_REACHED');
+        expect(confirm.body.error.code).toBe('PLACES_HELD');
+        expect(confirm.body.error.details.retryAfterSeconds).toBeGreaterThan(0);
         await callback(dtb.refs[0], 'success');
         expect(await prisma.registration.count({ where: { status: 'PAID' } })).toBe(1);
     });
@@ -176,5 +186,28 @@ describe.skipIf(!hasDb)('Place holds while paying', () => {
         const after = await pay(d);
         expect(after.body.error.code).toBe('ALREADY_PAID');
         expect(dtb.refs).toHaveLength(1);
+    });
+    it('truly full (paid riders take every place) stays RIDER_CAP_REACHED', async () => {
+        await setCap(1);
+        const first = await readyDraft();
+        const second = await readyDraft();
+        await pay(first);
+        await callback(dtb.refs[0], 'success');
+        const refused = await pay(second);
+        expect(refused.body.error.code).toBe('RIDER_CAP_REACHED');
+        expect(refused.body.error.details).toBeUndefined();
+    });
+
+    it('an entry created paid (old form) is refused with PLACES_HELD while the last place is held', async () => {
+        await setCap(1);
+        expect((await pay(await readyDraft())).status).toBe(200);
+        const { year } = await prisma.event.findFirstOrThrow({ orderBy: { year: 'desc' }, select: { year: true } });
+        const made = createEntry({
+            eventYear: year, circuitId: 'blitz', type: 'individual', status: 'PAID',
+            payload: { riderDetails: adult() } as unknown as ValidPayload,
+            pricing: { totalAmount: 0, lineItems: [] } as unknown as PricingResult, classifications: [],
+            accountId: (await login()).accountId, bikeHirePrice: 0, riderCap: 1,
+        });
+        await expect(made).rejects.toMatchObject({ code: 'PLACES_HELD', status: 409, details: { retryAfterSeconds: expect.any(Number) } });
     });
 });

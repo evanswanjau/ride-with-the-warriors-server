@@ -127,7 +127,7 @@ async function rider(n: number): Promise<Outcome> {
 
     const asked = performance.now();
     const pay = await call('POST', '/registrations/pay/stk-push', '/api/v1/registrations/pay/stk-push', { entryId, phoneNumber: phone }, token);
-    if (pay.status === 409 && pay.body.error?.code === 'RIDER_CAP_REACHED') return { rider: n, result: 'full', entryId };
+    if (pay.status === 409 && ['RIDER_CAP_REACHED', 'PLACES_HELD'].includes(pay.body.error?.code ?? '')) return { rider: n, result: 'full', entryId };
     if (pay.status !== 200) return { rider: n, result: 'error', detail: `stk-push ${pay.status} ${pay.body.error?.code}`, entryId };
     const again = n % REPEAT_TAP_EVERY === 0
         ? sleep(1300 + (n % 7) * 50).then(() => call('POST', '/registrations/pay/stk-push (tapped again)', '/api/v1/registrations/pay/stk-push', { entryId, phoneNumber: phone }, token))

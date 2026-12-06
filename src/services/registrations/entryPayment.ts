@@ -12,7 +12,7 @@ import { prisma } from '../../storage/prisma.js';
 import { paymentGateway } from '../paymentGateway.js';
 import { beginAttempt, recordAttempt } from '../payments.js';
 import { eventForYear, type EventRow } from '../events.js';
-import { assertRoomWithHolds, holdPlaces, releasePlaces, RiderCapReachedError } from '../riderCap.js';
+import { assertRoomWithHolds, holdPlaces, PlacesHeldError, releasePlaces, RiderCapReachedError } from '../riderCap.js';
 import { LOCKED_TX } from '../numbering.js';
 import { amountDue } from './entries.js';
 import { settleEntryPaid } from './settlement.js';
@@ -73,6 +73,7 @@ export async function startEntryPayment(stored: RegistrationGroup, riderId: stri
         await prisma.$transaction(tx => holdPlaces(tx, event, entry.id, riders), LOCKED_TX);
     } catch (err) {
         if (err instanceof RiderCapReachedError) return refusal(409, err.code, err.message);
+        if (err instanceof PlacesHeldError) return refusal(409, err.code, err.message, err.details);
         throw err;
     }
     const target = { purpose: 'REGISTRATION' as const, entryId: entry.id, registrationId: riderId };
@@ -150,6 +151,7 @@ export async function confirmFreeDraft(accountId: string, event: EventRow, entry
         }, LOCKED_TX);
     } catch (err) {
         if (err instanceof RiderCapReachedError) throw new DraftError(409, err.code, err.message);
+        if (err instanceof PlacesHeldError) throw new DraftError(409, err.code, err.message, err.details);
         throw err;
     }
     await sendRightAway(() => settleEntryPaid(entry.id, {}));
