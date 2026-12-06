@@ -135,4 +135,43 @@ describe.skipIf(!hasDb)('Military entries need an admin', () => {
         expect(list.body.entries.map((e: { id: string }) => e.id)).toEqual([draft.id]);
         expect(await prisma.registrationGroup.findUniqueOrThrow({ where: { id: entry.id } })).toMatchObject({ status: 'PAID', totalAmount: 0, militaryReview: null });
     });
+    it('a military draft saved before the approval rule cannot be confirmed free without an admin', async () => {
+        const { headers, draft } = await militaryDraft();
+        // As it was stored under the old rule: no review, priced free.
+        await prisma.registrationGroup.update({
+            where: { id: draft.id },
+            data: { militaryReview: null, totalAmount: 0, pricing: { ...draft.pricing, totalAmount: 0 } },
+        });
+        await prisma.registration.updateMany({ where: { registrationGroupId: draft.id }, data: { totalAmount: 0, amountKes: 0 } });
+        const confirm = await request.post('/api/v1/entries/draft/confirm').set(headers);
+        expect(confirm.status).toBe(409);
+        expect(confirm.body.error.code).toBe('ENTRY_INCOMPLETE');
+        expect((await pay(headers, draft.id)).body.error.code).toBe('ENTRY_INCOMPLETE');
+        expect(await prisma.registrationGroup.findUniqueOrThrow({ where: { id: draft.id } })).toMatchObject({ status: 'UNPAID', militaryReview: 'PENDING' });
+        expect(dtb.refs).toHaveLength(0);
+    });
+
+    it('an approved draft that changes (another rider, another circuit) waits for approval again, audited', async () => {
+        const { headers, riderId } = await militaryDraft();
+        const auth = await adminAuth('admin');
+        await decide(auth, riderId, { decision: 'approve' });
+        // Switch to a team and add a civilian who ticks the military box.
+        const team = await request.put('/api/v1/entries/draft').set(headers).send({ circuitId: 'blitz', type: 'team', teamName: 'Civvies' });
+        expect(team.body.draft.military.status).toBe('PENDING');
+        await decide(auth, riderId, { decision: 'approve' });
+        const add = await request.post('/api/v1/entries/draft/riders').set(headers).send({ rider: adult({ isMilitary: true }) });
+        expect(add.body.draft.military.status).toBe('PENDING');
+        expect(add.body.draft.pricing.totalAmount).toBeGreaterThan(0);
+        expect((await request.post('/api/v1/entries/draft/confirm').set(headers)).status).toBe(409);
+        expect(await prisma.adminAuditLog.count({ where: { action: 'registration:military-approval-reset' } })).toBe(2);
+    });
+
+    it('editing an approved rider on the account page keeps the entry free', async () => {
+        const { headers, draft, riderId } = await militaryDraft();
+        await decide(await adminAuth('admin'), riderId, { decision: 'approve' });
+        const edit = await request.patch(`/api/v1/me/riders/${riderId}`).set(headers).send({ dob: '1985-03-03' });
+        expect(edit.status).toBe(200);
+        expect(edit.body.totalAmount).toBe(0);
+        expect(await prisma.registrationGroup.findUniqueOrThrow({ where: { id: draft.id } })).toMatchObject({ militaryReview: 'APPROVED', totalAmount: 0 });
+    });
 });

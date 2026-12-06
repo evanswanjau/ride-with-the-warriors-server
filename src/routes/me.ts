@@ -16,6 +16,7 @@ import { BIKES_SOLD_OUT, bikesLeft, eventForYear } from '../services/events.js';
 import { syncRiderModel } from '../services/backfills/riderModel.js';
 import { amountDue, entryCodeOf, getRider, OLD_RIDER_COLUMNS, PAID_STATUSES } from '../services/registrations/entries.js';
 import { parseDob } from '../services/riderProfiles.js';
+import { DraftError, withDraftById } from '../services/registrations/drafts.js';
 
 
 export const meRouter = Router();
@@ -334,6 +335,28 @@ meRouter.patch('/riders/:id', async (req: UserRequest, res, next) => {
         let requoted: { from: unknown; to: unknown } | null = null;
 
         const entryUpdate: Prisma.RegistrationGroupUpdateInput = {};
+        // A saved draft is re-priced the way every draft change is (refreshDraft): its military
+        // approval, family and team rules apply, and it waits while a prompt is out.
+        const draft = entry?.draftKey && entry.status === 'UNPAID' ? entry : null;
+        if (draft) {
+            if ('dob' in update) update.dobDate = parseDob(update.dob as string);
+            try {
+                await withDraftById(draft.id, await eventForYear(draft.eventYear), tx =>
+                    tx.registration.update({ where: { id: reg.id }, data: update as Prisma.RegistrationUncheckedUpdateInput }));
+            } catch (err) {
+                if (err instanceof DraftError) return res.status(err.status).json({ error: { code: err.code, message: err.message } });
+                throw err;
+            }
+            await syncRiderModel([reg.id]);
+            const after = await prisma.registrationGroup.findUniqueOrThrow({ where: { id: draft.id } });
+            const updated = await prisma.registration.findUniqueOrThrow({ where: { id: reg.id }, omit: OLD_RIDER_COLUMNS, include: { bikeHire: true } });
+            const changed = amountDue(after) !== amountDue(draft);
+            await writeAccountAudit({
+                account: req.account!, action: 'account:update-rider', entityId: reg.id, ip: req.ip ?? null,
+                details: { changes: diff, status: reg.status, ...(changed ? { requoted: { from: amountDue(draft), to: amountDue(after) } } : {}) },
+            });
+            return res.json({ rider: riderView(updated), requoted: changed, totalAmount: updated.amountKes ?? 0 });
+        }
         if (entry?.type === 'individual' && 'dob' in diff && !PAID_STATUSES.includes(entry.status)) {
             const after = { ...reg, ...update } as typeof reg;
             const riderDetails = {

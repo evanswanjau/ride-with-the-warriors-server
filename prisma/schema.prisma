@@ -109,6 +109,8 @@ model RegistrationGroup {
   militaryReviewedAt   DateTime?
   militaryReviewedBy   String?
   militaryReviewNote   String?
+  /// Fingerprint of the entry at approval; a change makes it PENDING again.
+  militaryApprovedFor  String?
   // Price quote at registration time (lineItems, totalAmount) and the categories it used.
   pricing              Json?
   classifications      Json?
