@@ -12,7 +12,7 @@ import { randomUUID } from 'crypto';
 import app from '../../index.js';
 import { prisma } from '../../storage/prisma.js';
 import {
-    enqueue, processOutbox, retryNotification, cleanupNotifications, registerDeliverer,
+    enqueue, processOutbox, sendRightAway, retryNotification, cleanupNotifications, registerDeliverer,
     MAX_ATTEMPTS, RETRY_DELAYS_MS, STUCK_AFTER_MS, KEEP_SENT_MS, type Deliverer,
 } from '../../services/outbox.js';
 import { smsService } from '../../services/smsService.js';
@@ -328,6 +328,21 @@ describe.skipIf(!hasDb)('Notification outbox', () => {
             registerDeliverer('SMS', async () => { throw new Error('provider down'); });
             expect(await settlePayment({ ref, success: true, receipt: 'ABC123' })).toBe('settled');
             expect(await prisma.donation.count({ where: { status: 'PAID' } })).toBe(1);
+        });
+
+        it('a send that hangs is given up on in time and goes back to the queue, not SENDING', async () => {
+            let finish: () => void = () => undefined;
+            registerDeliverer('SMS', () => new Promise<void>(r => { finish = r; }));
+            const started = Date.now();
+            await sendRightAway(() => enqueue({ channel: 'SMS', recipient: '0711000111', template: 'test', payload: { message: 'Hi' } }), { budgetMs: 1_000 });
+            expect(Date.now() - started).toBeLessThan(4_000);
+            const row = await prisma.notification.findFirstOrThrow();
+            expect(row).toMatchObject({ status: 'PENDING', attempts: 1 });
+            expect(row.lastError).toMatch(/No answer/);
+            // The provider took it after all: marked SENT, so the worker does not send it again.
+            finish();
+            await new Promise(r => setTimeout(r, 200));
+            expect((await prisma.notification.findFirstOrThrow()).status).toBe('SENT');
         });
 
         it('a duplicate success callback queues no second confirmation', async () => {

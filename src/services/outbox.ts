@@ -208,8 +208,33 @@ export async function processOutbox(opts: { limit?: number; budgetMs?: number; n
 
 type RowOutcome = 'sent' | 'retried' | 'failed' | 'suppressed';
 
+/** Longest wait for one message inside a request (sendRightAway); the worker waits as long as it takes. */
+export const SEND_TIMEOUT_MS = 8_000;
+
+class SendTimeout extends Error {}
+
+/**
+ * Delivers, giving up waiting after timeoutMs. A send that finishes after that (the provider took
+ * it after all) still marks the row SENT if the worker has not picked it up again.
+ */
+function deliverWithin(row: Notification, timeoutMs: number | undefined, now: () => Date): Promise<void> {
+    const sending = deliver(row);
+    if (!timeoutMs) return sending;
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new SendTimeout(`No answer from the provider within ${timeoutMs} ms`)), timeoutMs); });
+    return Promise.race([sending, late]).finally(() => clearTimeout(timer)).catch(async (err) => {
+        if (err instanceof SendTimeout) {
+            sending.then(
+                () => prisma.notification.updateMany({ where: { id: row.id, status: 'PENDING' }, data: { status: 'SENT', sentAt: now(), lastError: null } }),
+                () => undefined,
+            ).catch(() => undefined);
+        }
+        throw err;
+    });
+}
+
 /** Sends a row this worker has just claimed (PENDING -> SENDING) and records the outcome. */
-async function sendClaimed(row: Notification, now: () => Date): Promise<RowOutcome> {
+async function sendClaimed(row: Notification, now: () => Date, timeoutMs?: number): Promise<RowOutcome> {
     const attempts = row.attempts + 1;
     if (messagingDisabled(row.channel === 'EMAIL' ? 'email' : 'sms')) {
         logSuppressed(row.channel === 'EMAIL' ? 'email' : 'sms', 1, row.template);
@@ -217,7 +242,7 @@ async function sendClaimed(row: Notification, now: () => Date): Promise<RowOutco
         return 'suppressed';
     }
     try {
-        await deliver(row);
+        await deliverWithin(row, timeoutMs, now);
         const done = await prisma.notification.update({ where: { id: row.id }, data: { status: 'SENT', sentAt: now(), lastError: null } });
         await hooks.onSettled?.(done, 'SENT').catch(e => console.error('[Outbox] onSettled hook failed:', errorText(e)));
         return 'sent';
@@ -267,7 +292,9 @@ async function sendQueued(ids: string[], budgetMs: number) {
             data: { status: 'SENDING', attempts: { increment: 1 } },
         });
         if (claim.count === 0) continue; // the worker took it
-        await sendClaimed(row, now);
+        // Each send is bounded, so a slow provider sends the row back to the queue (PENDING, retried
+        // by the worker) instead of leaving it SENDING for STUCK_AFTER_MS if the function is stopped.
+        await sendClaimed(row, now, Math.max(1_000, Math.min(SEND_TIMEOUT_MS, budgetMs - (Date.now() - started))));
     }
 }
 
