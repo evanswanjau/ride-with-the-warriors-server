@@ -8,7 +8,9 @@ gateway. Nothing here touched the live database or sent a real message.
 Run it with `npm run load:test` (needs the local Docker database; see `src/scripts/loadTest.ts`).
 It makes its own database (`rwtw_load`), sets a rider limit of 180, and sends 200 riders through
 log in, draft, add rider and M-Pesa prompt at the same moment. The mock DTB pays each prompt after
-1.5 s. Then it raises the limit and sends 40 more riders at a normal pace.
+1.5 s. Every third rider taps "Pay" again just as the payment settles. Then it raises the limit
+and sends 40 more riders at a normal pace. Run three times after the code review fixes; all three
+passed.
 
 | Check | Result |
 |---|---|
@@ -20,6 +22,7 @@ log in, draft, add rider and M-Pesa prompt at the same moment. The mock DTB pays
 | Paid riders without a bib | 0 |
 | Confirmations sent (email + SMS) | 360 of 360, none twice |
 | 40 riders after the burst | all paid |
+| A second "Pay" while the payment settles | refused every time (about 72 taps a run: 64 "already paid", 8 "prompt in progress"); never a second prompt |
 
 What the test found, and what was fixed:
 
@@ -27,25 +30,29 @@ What the test found, and what was fixed:
 |---|---|
 | 500 errors "Unable to start a transaction" when 200 arrive together | The pricing read inside the draft step now uses the same transaction; transactions wait up to 10 s for a connection (bib steps 20 s) |
 | 7 riders paid but without a bib when the bib step failed after the payment step | Payment and bibs are now one step; a repeated success callback finishes one that failed half way |
-| 200 riders paid against a limit of 180 | While an M-Pesa prompt is out, its riders hold their places for 3 minutes; a failed prompt gives them back at once |
-| Confirmations waited for the every-minute job | Sent straight after payment; the queue only retries |
+| 200 riders paid against a limit of 180 | While an M-Pesa prompt is out, its riders hold their places for as long as the attempt counts (30 minutes, the same as a prompt's expiry), so a late payment keeps its place; a failed prompt gives them back at once |
+| Confirmations waited for the every-minute job | Sent straight after payment; the queue only retries. Each message waits at most 8 s; a slow one goes back to the queue |
+| 2 riders got a second M-Pesa prompt when they tapped "Pay" again between the payment going through and the entry being marked paid (this was already possible before Phase 7) | "Pay" is refused once a payment for the entry is PAID |
+| 2 of 3 runs stopped on one request the server never answered | The pay route now answers an unexpected error with a 500 (Express 4 does not); the test gives each request 90 s and reports it. Not seen again in 3 runs |
+| A settle and a second "Pay" took the same two locks in opposite order (could deadlock) | Both take the year's bib lock first; and the every-minute job finishes any entry whose payment is PAID but which is still unpaid (last 48 hours) |
 
 ## Speed
 
-Normal traffic, from the load test (p95: 95 in 100 requests are at least this fast):
+Normal traffic, from the last load test run (p95: 95 in 100 requests are at least this fast):
 
 | Route | p95 (ms) | Target (ms) |
 |---|---|---|
-| POST /auth/start | 183 | 800 |
-| POST /auth/verify | 116 | 800 |
+| POST /auth/start | 123 | 800 |
+| POST /auth/verify | 98 | 800 |
 | PUT /entries/draft | 90 | 800 |
-| POST /entries/draft/riders | 148 | 800 |
-| POST /registrations/pay/stk-push | 149 | 800 |
-| GET /entries/:id | 52 | 300 |
-| GET /me/history | 51 | 300 |
-| GET /events/current | 20 | 300 |
+| POST /entries/draft/riders | 149 | 800 |
+| POST /registrations/pay/stk-push | 186 | 800 |
+| POST /registrations/pay/stk-push (tapped again) | 150 | 800 |
+| GET /entries/:id | 44 | 300 |
+| GET /me/history | 55 | 300 |
+| GET /events/current | 21 | 300 |
 
-During the burst itself one laptop process answers in 2 to 11 s at p95. That is expected for 200
+During the burst itself one laptop process answers in 2 to 13 s at p95. That is expected for 200
 requests at once on one process; on Vercel each copy takes a share.
 
 Admin and rider pages on the scrambled copy of the 2026 data (`rwtw_p0_anon`):
