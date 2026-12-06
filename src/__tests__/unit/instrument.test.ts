@@ -40,4 +40,16 @@ describe('Sentry', () => {
         expect(JSON.stringify(out)).not.toMatch(/0712345678|254712345678|a@b\.co|Jane|12345678|Bearer/);
         expect(out.exception?.values?.[0].stacktrace?.frames?.[0].vars).toBeUndefined();
     });
+    it('sends no query string from spans, the trace or breadcrumbs (names typed in an admin search)', () => {
+        const q = '?search=Wanjiku%20Kamau&year=2026';
+        const event = {
+            transaction: `GET /api/v1/admin/registrations${q}`,
+            contexts: { trace: { data: { 'url.query': q.slice(1), 'http.target': `/api/v1/admin/registrations${q}`, 'url.full': `https://api.test/api/v1/admin/registrations${q}` } } },
+            spans: [{ description: `GET https://api.test/x${q}`, data: { 'http.query': q.slice(1), 'http.url': `https://api.test/x${q}`, 'url.query': q.slice(1) } }],
+            breadcrumbs: [{ category: 'http', data: { url: `https://api.test/x${q}` } }],
+        } as unknown as Event;
+        const out = JSON.stringify(scrubEvent(event));
+        expect(out).not.toMatch(/Wanjiku|search=|url\.query|http\.query/);
+        expect(out).toContain('/api/v1/admin/registrations');
+    });
 });

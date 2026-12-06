@@ -27,12 +27,29 @@ export function scrubText(text: string): string {
     return PATTERNS.reduce((s, [re, label]) => s.replace(re, label), text);
 }
 
+/** Query strings carry what people typed (admin ?search=, names): never sent. */
+const QUERY_KEYS = new Set(['url.query', 'http.query', 'query', 'query_string']);
+const withoutQuery = (text: string) => text.replace(/\?[^\s#]*/g, '');
+
+/** Drops query keys and cuts the query off every other string. */
+function dropQueries<T>(value: T, depth = 0): T {
+    if (depth > 6) return value;
+    if (typeof value === 'string') return withoutQuery(value) as T;
+    if (Array.isArray(value)) return value.map(v => dropQueries(v, depth + 1)) as T;
+    if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value)
+            .filter(([k]) => !QUERY_KEYS.has(k))
+            .map(([k, v]) => [k, dropQueries(v, depth + 1)])) as T;
+    }
+    return value;
+}
+
 function scrubDeep<T>(value: T, depth = 0): T {
     if (depth > 6) return '[deep]' as T;
-    if (typeof value === 'string') return scrubText(value) as T;
+    if (typeof value === 'string') return scrubText(withoutQuery(value)) as T;
     if (Array.isArray(value)) return value.map(v => scrubDeep(v, depth + 1)) as T;
     if (value && typeof value === 'object') {
-        return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubDeep(v, depth + 1)])) as T;
+        return Object.fromEntries(Object.entries(value).filter(([k]) => !QUERY_KEYS.has(k)).map(([k, v]) => [k, scrubDeep(v, depth + 1)])) as T;
     }
     return value;
 }
@@ -42,7 +59,7 @@ export function scrubEvent<E extends Sentry.Event>(event: E): E {
     delete event.user;
     if (event.request) {
         const { method, url } = event.request;
-        event.request = { method, url: url ? scrubText(url.split('?')[0]) : undefined };
+        event.request = { method, url: url ? scrubText(withoutQuery(url)) : undefined };
     }
     if (event.message) event.message = scrubText(event.message);
     for (const ex of event.exception?.values ?? []) {
@@ -52,16 +69,16 @@ export function scrubEvent<E extends Sentry.Event>(event: E): E {
     if (event.breadcrumbs) {
         event.breadcrumbs = event.breadcrumbs.map(b => ({
             ...b,
-            message: b.message ? scrubText(b.message) : b.message,
+            message: b.message ? scrubText(withoutQuery(b.message)) : b.message,
             data: b.data ? scrubDeep(b.data) : b.data,
         }));
     }
     if (event.extra) event.extra = scrubDeep(event.extra);
     if (event.contexts) event.contexts = scrubDeep(event.contexts);
-    if (event.transaction) event.transaction = scrubText(event.transaction);
+    if (event.transaction) event.transaction = scrubText(withoutQuery(event.transaction));
     for (const span of event.spans ?? []) {
-        if (span.description) span.description = scrubText(span.description);
-        if (span.data) span.data = scrubDeep(span.data);
+        if (span.description) span.description = scrubText(withoutQuery(span.description));
+        if (span.data) span.data = scrubDeep(dropQueries(span.data));
     }
     return event;
 }
