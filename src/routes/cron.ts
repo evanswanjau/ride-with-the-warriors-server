@@ -7,6 +7,7 @@ import { timingSafeEqual } from 'crypto';
 import { expireStalePayments } from '../services/payments.js';
 import { cleanupExpiredLogins } from '../services/cleanup.js';
 import { processOutbox, cleanupNotifications } from '../services/outbox.js';
+import { finishPaidEntries } from '../services/payments.js';
 import { reconcilePayments } from '../services/reconciliation.js';
 import { runScheduledTasks } from '../services/reminderScheduler.js';
 import { messagingDisabled } from '../utils/messaging.js';
@@ -33,9 +34,10 @@ cronRouter.get('/daily', requireCronSecret, async (_req, res, next) => {
         const cleaned = await cleanupExpiredLogins();
         const notifications = await cleanupNotifications();
         // Safety net in case the every-minute outbox job is not scheduled.
+        const finishedEntries = await finishPaidEntries();
         const outbox = await processOutbox();
         console.log(`[Cron] daily: expired ${expired} payment prompt(s); removed ${cleaned.otpCodes} code(s), ${cleaned.userSessions} rider session(s), ${cleaned.adminSessions} admin session(s), ${notifications} old notification(s)`);
-        res.json({ expired, ...cleaned, notificationsRemoved: notifications, outbox });
+        res.json({ expired, ...cleaned, notificationsRemoved: notifications, finishedEntries, outbox });
     } catch (err) {
         next(err);
     }
@@ -67,7 +69,9 @@ cronRouter.get('/expire-payments', requireCronSecret, async (_req, res, next) =>
  */
 cronRouter.get('/notifications', requireCronSecret, async (_req, res, next) => {
     try {
-        res.json(await processOutbox());
+        // A paid entry left unpaid by a settle that stopped half way is finished first.
+        const finishedEntries = await finishPaidEntries();
+        res.json({ ...await processOutbox(), finishedEntries });
     } catch (err) {
         next(err);
     }

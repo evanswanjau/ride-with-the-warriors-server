@@ -34,8 +34,14 @@ registrationPaymentsRouter.post('/pay/stk-push', requireUser, async (req: UserRe
   if ((!registrationId && !entryId) || !phoneNumber) {
     return res.status(400).json({ error: { code: 'VALIDATION', message: 'Missing required payment details' } });
   }
-  const owned = await ownedEntry(req.account!.id, { registrationId, entryId });
-  if (!owned) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Registration not found' } });
-  const reply = await startEntryPayment(owned.entry, owned.riderId, String(phoneNumber));
-  return res.status(reply.status).json(reply.body);
+  try {
+    const owned = await ownedEntry(req.account!.id, { registrationId, entryId });
+    if (!owned) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Registration not found' } });
+    const reply = await startEntryPayment(owned.entry, owned.riderId, String(phoneNumber));
+    return res.status(reply.status).json(reply.body);
+  } catch (err) {
+    // Express 4 does not answer a request whose async handler throws: answer it here.
+    console.error('[STK Push] Could not start the payment:', err);
+    return res.status(500).json({ error: { code: 'INTERNAL', message: 'The payment could not be started. Try again.' } });
+  }
 });

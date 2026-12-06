@@ -21,6 +21,8 @@ vi.mock('../../services/dtbService.js', () => ({
 
 import { prisma } from '../../storage/prisma.js';
 import { PLACE_HOLD_MS } from '../../services/riderCap.js';
+import { EXPIRE_AFTER_MS, finishPaidEntries } from '../../services/payments.js';
+import { reviewMilitary } from '../../services/registrations/militaryReview.js';
 import { adult, callback, cleanEntries, login, request } from '../fixtures/entryFlows.js';
 
 const hasDb = !!process.env.DATABASE_URL;
@@ -118,5 +120,61 @@ describe.skipIf(!hasDb)('Place holds while paying', () => {
         // Again: nothing changes.
         await callback(dtb.refs[0], 'success');
         expect((await prisma.registration.findFirstOrThrow({ where: { registrationGroupId: d.entryId } })).bibNumber).toBe(rider.bibNumber);
+    });
+    it('a place is held for as long as the payment attempt counts, so a late payment keeps its place', () => {
+        expect(PLACE_HOLD_MS).toBe(EXPIRE_AFTER_MS);
+    });
+
+    it('a free (approved military) entry cannot take a place another prompt holds', async () => {
+        await setCap(1);
+        const paying = await readyDraft();
+        expect((await pay(paying)).status).toBe(200);
+        const { headers } = await login();
+        await request.put('/api/v1/entries/draft').set(headers).send({ circuitId: 'blitz', type: 'individual' });
+        const add = await request.post('/api/v1/entries/draft/riders').set(headers).send({ rider: adult({ isMilitary: true, serviceNumber: 'KA9' }) });
+        await reviewMilitary(add.body.draft.riders[0].id, 'approve', 'admin@test.local');
+        const confirm = await request.post('/api/v1/entries/draft/confirm').set(headers);
+        expect(confirm.status).toBe(409);
+        expect(confirm.body.error.code).toBe('RIDER_CAP_REACHED');
+        await callback(dtb.refs[0], 'success');
+        expect(await prisma.registration.count({ where: { status: 'PAID' } })).toBe(1);
+    });
+
+    it('a success callback and a second "Pay" on the same entry at the same moment never leave it paid without a bib', async () => {
+        await setCap(50);
+        const drafts = await Promise.all(Array.from({ length: 8 }, () => readyDraft()));
+        for (const d of drafts) expect((await pay(d)).status).toBe(200);
+        const answers = await Promise.all(drafts.flatMap((d, i) => [callback(dtb.refs[i], 'success'), pay(d), pay(d)]));
+        expect(answers.filter(a => a.status >= 500)).toHaveLength(0);
+        const entries = await prisma.registrationGroup.findMany({ where: { id: { in: drafts.map(d => d.entryId) } }, include: { registrations: true } });
+        expect(entries.every(e => e.status === 'PAID' && e.registrations.every(r => r.status === 'PAID' && r.bibNumber))).toBe(true);
+    });
+
+    it('a paid payment whose entry stayed unpaid is finished by the every-minute job', async () => {
+        const d = await readyDraft();
+        await pay(d);
+        // As if the settle was stopped after the payment was marked PAID, and no callback came again.
+        await prisma.payment.update({ where: { checkoutRequestId: dtb.refs[0] }, data: { status: 'PAID', mpesaReceiptNumber: 'QZX1234567' } });
+        await prisma.$executeRaw`UPDATE "Payment" SET "updatedAt" = now() - interval '5 minutes' WHERE "checkoutRequestId" = ${dtb.refs[0]}`;
+        const res = await request.get('/api/cron/notifications').set('Authorization', `Bearer ${process.env.CRON_SECRET}`);
+        expect(res.body.finishedEntries).toBe(1);
+        const rider = await prisma.registration.findFirstOrThrow({ where: { registrationGroupId: d.entryId } });
+        expect(rider).toMatchObject({ status: 'PAID' });
+        expect(rider.bibNumber).toBeTruthy();
+        expect(await finishPaidEntries()).toBe(0);
+    });
+    it('"Pay" again after the money went through asks for nothing, even before the entry is settled', async () => {
+        const d = await readyDraft();
+        await pay(d);
+        // The payment is PAID; the entry is still being settled.
+        await prisma.payment.update({ where: { checkoutRequestId: dtb.refs[0] }, data: { status: 'PAID' } });
+        const again = await pay(d);
+        expect(again.status).toBe(400);
+        expect(again.body.error.code).toBe('ALREADY_PAID');
+        expect(dtb.refs).toHaveLength(1);
+        await callback(dtb.refs[0], 'success');
+        const after = await pay(d);
+        expect(after.body.error.code).toBe('ALREADY_PAID');
+        expect(dtb.refs).toHaveLength(1);
     });
 });

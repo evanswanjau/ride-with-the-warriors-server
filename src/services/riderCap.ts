@@ -8,7 +8,9 @@
  * - A payment prompt (or an entry that is free) is refused when its riders do not fit.
  * - While a prompt is out, its riders hold their places for PLACE_HOLD_MS (holdPlaces), so 200
  *   people paying at the same moment cannot take more places than the cap: the others are
- *   refused before any money is asked for. A failed prompt gives the places back at once.
+ *   refused before any money is asked for. The hold lasts as long as the payment attempt counts
+ *   as PENDING, so a late answer still has its place. A failed prompt gives the places back at once.
+ * - A free entry (confirmed, or created paid) must fit next to the held places too.
  * - A payment that succeeds anyway (money was taken) is still settled; it is logged.
  */
 import type { Prisma } from '../generated/client/index.js';
@@ -19,8 +21,11 @@ type Tx = Prisma.TransactionClient;
 
 export const PAID_RIDER_STATUSES = ['PAID', 'CONFIRMED', 'COMPLEMENTARY'] as const;
 
-/** An M-Pesa prompt times out after about a minute; a late answer is still settled. */
-export const PLACE_HOLD_MS = 3 * 60_000;
+/**
+ * As long as a payment attempt counts as PENDING (EXPIRE_AFTER_MS in services/payments.ts; a
+ * test keeps the two equal), so a late success never finds its place taken.
+ */
+export const PLACE_HOLD_MS = 30 * 60_000;
 
 export class RiderCapReachedError extends Error {
     status = 409;
@@ -64,16 +69,24 @@ function heldRiders(tx: Tx, eventYear: number, exceptEntryId: string, now: Date)
 }
 
 /**
- * Before a payment prompt: under the bib lock, refuses when the entry's riders do not fit next
- * to the paid riders and the places other prompts hold, else holds the places for this entry.
+ * Under the bib lock: refuses when the entry's riders do not fit next to the paid riders and the
+ * places other entries' prompts hold.
  */
-export async function holdPlaces(
+export async function assertRoomWithHolds(
     tx: Tx, event: { year: number; riderCap: number | null }, entryId: string, riders: number, now = new Date(),
 ): Promise<void> {
     if (event.riderCap === null) return;
     await assertRoom(tx, event, riders);
     const held = await heldRiders(tx, event.year, entryId, now);
     if (await paidRiders(tx, event.year) + held + riders > event.riderCap) throw new RiderCapReachedError(event.riderCap, true);
+}
+
+/** Before a payment prompt: assertRoomWithHolds, then holds the places for this entry. */
+export async function holdPlaces(
+    tx: Tx, event: { year: number; riderCap: number | null }, entryId: string, riders: number, now = new Date(),
+): Promise<void> {
+    if (event.riderCap === null) return;
+    await assertRoomWithHolds(tx, event, entryId, riders, now);
     await tx.registrationGroup.update({ where: { id: entryId }, data: { placeHeldUntil: new Date(now.getTime() + PLACE_HOLD_MS) } });
 }
 

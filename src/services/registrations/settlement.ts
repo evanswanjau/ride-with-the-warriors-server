@@ -5,7 +5,7 @@
  * outbox, and a paid bike hire stays paid.
  */
 import { prisma } from '../../storage/prisma.js';
-import { assignBibsIn, LOCKED_TX } from '../numbering.js';
+import { assignBibsIn, lockBibs, LOCKED_TX } from '../numbering.js';
 import { sendConfirmationEmail } from '../emailService.js';
 import { paidRiders } from '../riderCap.js';
 
@@ -26,6 +26,11 @@ export async function settleEntryPaid(entryId: string, pay: { receipt?: string |
     // Paid and numbered in one transaction: a rider is never left paid without a bib when the
     // numbering fails (a payment callback that errors is retried and settles it then).
     const riders = await prisma.$transaction(async (tx) => {
+        // The year's bib lock first, then the entry row: the same order as a payment prompt
+        // (riderCap.holdPlaces), so a settle and a second "Pay" on the same entry cannot deadlock.
+        const year = await tx.registrationGroup.findUnique({ where: { id: entryId }, select: { eventYear: true } });
+        if (!year) return null;
+        await lockBibs(tx, year.eventYear);
         if ('receipt' in pay) {
             const entry = await tx.registrationGroup.updateMany({
                 where: { id: entryId, status: 'UNPAID' },

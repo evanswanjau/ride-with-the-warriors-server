@@ -76,7 +76,14 @@ async function call(method: string, route: string, path: string, body?: unknown,
         method,
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: body === undefined ? undefined : JSON.stringify(body),
+        // A request the server never answers is a failure to report, not a reason to stop.
+        signal: AbortSignal.timeout(90_000),
+    }).catch((err: Error) => {
+        calls.push({ route: `${method} ${route}`, ms: performance.now() - started, status: 599, write: method !== 'GET', phase });
+        console.error(`No answer: ${method} ${route} (${err.name})`);
+        return null;
     });
+    if (!res) return { status: 599, body: {} as Reply };
     const json = await res.json().catch(() => ({})) as Reply;
     calls.push({ route: `${method} ${route}`, write: method !== 'GET', ms: performance.now() - started, status: res.status, phase });
     return { status: res.status, body: json };
@@ -89,7 +96,11 @@ const p95 = (xs: number[]) => {
 
 // ─── One rider ───────────────────────────────────────────────────────────────
 
-type Outcome = { rider: number; result: 'paid' | 'full' | 'error'; detail?: string; entryId?: string; paidMs?: number };
+type Outcome = { rider: number; result: 'paid' | 'full' | 'error'; detail?: string; entryId?: string; paidMs?: number; repeatTap?: number };
+
+/** Every third rider taps "Pay" again just as the payment settles; it must be refused cleanly. */
+const REPEAT_TAP_EVERY = 3;
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 async function rider(n: number): Promise<Outcome> {
     const email = `load${n}@example.test`;
@@ -118,7 +129,15 @@ async function rider(n: number): Promise<Outcome> {
     const pay = await call('POST', '/registrations/pay/stk-push', '/api/v1/registrations/pay/stk-push', { entryId, phoneNumber: phone }, token);
     if (pay.status === 409 && pay.body.error?.code === 'RIDER_CAP_REACHED') return { rider: n, result: 'full', entryId };
     if (pay.status !== 200) return { rider: n, result: 'error', detail: `stk-push ${pay.status} ${pay.body.error?.code}`, entryId };
+    const again = n % REPEAT_TAP_EVERY === 0
+        ? sleep(1300 + (n % 7) * 50).then(() => call('POST', '/registrations/pay/stk-push (tapped again)', '/api/v1/registrations/pay/stk-push', { entryId, phoneNumber: phone }, token))
+        : null;
+    const outcome = await waitPaid(n, entryId, token, asked);
+    const tap = await again;
+    return tap ? { ...outcome, repeatTap: tap.status } : outcome;
+}
 
+async function waitPaid(n: number, entryId: string, token: string, asked: number): Promise<Outcome> {
     while (performance.now() - asked < PAID_WITHIN_MS) {
         await new Promise(r => setTimeout(r, 1000));
         const view = await call('GET', '/entries/:id', `/api/v1/entries/${entryId}`, undefined, token);
@@ -258,6 +277,8 @@ async function main() {
         }
 
         const count = (r: Outcome['result']) => outcomes.filter(o => o.result === r).length;
+        const taps = [...outcomes, ...steady].filter(o => o.repeatTap !== undefined).map(o => o.repeatTap!);
+        const tapStatuses = Object.fromEntries([...new Set(taps)].map(t => [t, taps.filter(x => x === t).length]));
         const serverErrors = calls.filter(c => c.status >= 500).length;
         const expectedPaid = Math.min(RIDERS, CAP);
         const routes = [...new Set(calls.map(c => c.route))].map(route => {
@@ -274,6 +295,7 @@ async function main() {
             ['Every payment callback answered 200', callbacks === 0, `${callbacks} failed`],
             ['Riders after the burst (limit raised) all paid', steady.every(o => o.result === 'paid'), `${steady.filter(o => o.result === 'paid').length} of ${STEADY}`],
             ['Every rider paid or was told the event is full', count('error') === 0, `${count('error')} other errors`],
+            ['A second "Pay" while settling is refused (400 or 409)', taps.every(t => t === 400 || t === 409), `${taps.length} taps: ${JSON.stringify(tapStatuses)}`],
             [`Paid riders = ${expectedPaid} (never above the limit)`, db.paid === expectedPaid && db.paid <= CAP, String(db.paid)],
             ['No duplicate bibs', db.duplicateBibs === 0, String(db.duplicateBibs)],
             ['Every paid rider has a bib', db.paidWithoutBib === 0, String(db.paidWithoutBib)],

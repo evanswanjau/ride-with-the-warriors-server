@@ -12,13 +12,13 @@ import { prisma } from '../../storage/prisma.js';
 import { paymentGateway } from '../paymentGateway.js';
 import { beginAttempt, recordAttempt } from '../payments.js';
 import { eventForYear, type EventRow } from '../events.js';
-import { assertRoom, holdPlaces, releasePlaces, RiderCapReachedError } from '../riderCap.js';
+import { assertRoomWithHolds, holdPlaces, releasePlaces, RiderCapReachedError } from '../riderCap.js';
 import { LOCKED_TX } from '../numbering.js';
 import { amountDue } from './entries.js';
 import { settleEntryPaid } from './settlement.js';
 import { sendRightAway } from '../outbox.js';
 import type { Missing } from './draftCheck.js';
-import { DraftError, draftMissing } from './drafts.js';
+import { DraftError, draftMissing, withDraftById } from './drafts.js';
 
 export type PaymentReply = { status: number; body: Record<string, unknown> };
 
@@ -30,13 +30,38 @@ export async function missingForPayment(entry: RegistrationGroup, event: EventRo
     return entry.draftKey ? draftMissing(entry, event) : [];
 }
 
+/**
+ * A saved draft is re-priced (and its military claim brought up to date) before it is paid or
+ * confirmed, so a price stored under older rules is never trusted: a military draft saved
+ * before the approval rule waits for an admin like a new one. Refused while a prompt is out.
+ */
+async function freshDraft(entry: RegistrationGroup, event: EventRow): Promise<RegistrationGroup> {
+    if (!entry.draftKey || entry.status !== 'UNPAID') return entry;
+    await withDraftById(entry.id, event, async () => undefined);
+    return prisma.registrationGroup.findUniqueOrThrow({ where: { id: entry.id } });
+}
+
 const incomplete = (missing: Missing[]) =>
     refusal(409, 'ENTRY_INCOMPLETE', missing[0]?.message ?? 'This entry is not complete yet.', { missing });
 
 /** Sends the M-Pesa prompt for an UNPAID entry. `riderId` is the row the payment is recorded on. */
-export async function startEntryPayment(entry: RegistrationGroup, riderId: string, phoneNumber: string): Promise<PaymentReply> {
-    if (entry.status !== 'UNPAID') return refusal(400, 'ALREADY_PAID', 'This registration is already paid.');
-    const event = await eventForYear(entry.eventYear);
+export async function startEntryPayment(stored: RegistrationGroup, riderId: string, phoneNumber: string): Promise<PaymentReply> {
+    if (stored.status !== 'UNPAID') return refusal(400, 'ALREADY_PAID', 'This registration is already paid.');
+    const event = await eventForYear(stored.eventYear);
+    const alreadyPaid = refusal(400, 'ALREADY_PAID', 'This entry is paid. The confirmation is on its way.');
+    let entry: RegistrationGroup;
+    try {
+        entry = await freshDraft(stored, event);
+    } catch (err) {
+        if (!(err instanceof DraftError)) throw err;
+        // Paid while this tap was on its way (the paid entry is no longer a draft).
+        const now = await prisma.registrationGroup.findUnique({ where: { id: stored.id }, select: { status: true } });
+        if (now && now.status !== 'UNPAID') return alreadyPaid;
+        return refusal(err.status, err.code, err.message);
+    }
+    // A payment that went through while its entry is still being settled: a second "Pay" in
+    // that moment must not ask for the money again.
+    if (await prisma.payment.count({ where: { registrationGroupId: entry.id, status: 'PAID' } })) return alreadyPaid;
     const missing = await missingForPayment(entry, event);
     if (missing.length) return incomplete(missing);
     const amount = amountDue(entry);
@@ -104,24 +129,25 @@ export async function startEntryPayment(entry: RegistrationGroup, riderId: strin
 }
 
 /**
- * Confirms a saved draft that costs nothing (a military entry, free when declared): it becomes
+ * Confirms a saved draft that costs nothing (a military entry an admin approved): it becomes
  * PAID, gets its bibs and confirmations. Refused when it is not complete, costs money, or the
- * event has no room for its riders.
+ * event has no room for its riders (counting places other prompts hold).
  */
 export async function confirmFreeDraft(accountId: string, event: EventRow, entryId: string): Promise<void> {
-    const entry = await prisma.registrationGroup.findUnique({ where: { id: entryId } });
-    if (!entry || entry.accountId !== accountId || !entry.draftKey) throw new DraftError(404, 'NO_DRAFT', 'Draft not found');
+    const stored = await prisma.registrationGroup.findUnique({ where: { id: entryId } });
+    if (!stored || stored.accountId !== accountId || !stored.draftKey) throw new DraftError(404, 'NO_DRAFT', 'Draft not found');
+    const entry = await freshDraft(stored, event);
     const missing = await missingForPayment(entry, event);
     if (missing.length) throw new DraftError(409, 'ENTRY_INCOMPLETE', missing[0].message, { missing });
     if (amountDue(entry) > 0) throw new DraftError(409, 'PAYMENT_REQUIRED', 'This entry has to be paid.');
     try {
         await prisma.$transaction(async (tx) => {
             const riders = await tx.registration.count({ where: { registrationGroupId: entry.id } });
-            await assertRoom(tx, event, riders);
+            await assertRoomWithHolds(tx, event, entry.id, riders);
             const moved = await tx.registrationGroup.updateMany({ where: { id: entry.id, status: 'UNPAID', updatedAt: entry.updatedAt }, data: { status: 'PAID', draftKey: null } });
             if (moved.count === 0) throw new DraftError(409, 'DRAFT_CHANGED', 'The entry changed while confirming it. Try again.');
             await tx.registration.updateMany({ where: { registrationGroupId: entry.id }, data: { status: 'PAID' } });
-        });
+        }, LOCKED_TX);
     } catch (err) {
         if (err instanceof RiderCapReachedError) throw new DraftError(409, err.code, err.message);
         throw err;

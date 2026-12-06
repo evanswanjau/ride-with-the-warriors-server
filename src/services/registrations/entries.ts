@@ -16,7 +16,8 @@ import { linkLegacyRow, syncRiderModel } from '../backfills/riderModel.js';
 import { entryTypeOf } from '../circuits.js';
 import { buildEntryDraft, dobDateOf } from './riderRows.js';
 import { settleEntryPaid } from './settlement.js';
-import { assertRoom } from '../riderCap.js';
+import { assertRoom, assertRoomWithHolds } from '../riderCap.js';
+import { LOCKED_TX } from '../numbering.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -84,7 +85,10 @@ export async function createEntry(input: CreateEntryInput, replaceEntryIds: stri
 
     await prisma.$transaction(async (tx) => {
         // Refused once the event is full; an entry created paid must also fit.
-        await assertRoom(tx, { year: input.eventYear, riderCap: input.riderCap }, PAID_STATUSES.includes(input.status) ? draft.riders.length : 0);
+        // A paid one must also fit next to the places held by prompts that are out.
+        const event = { year: input.eventYear, riderCap: input.riderCap };
+        if (PAID_STATUSES.includes(input.status)) await assertRoomWithHolds(tx, event, entryId, draft.riders.length);
+        else await assertRoom(tx, event, 0);
         await removeDrafts(tx, replaceEntryIds);
         const circuit = await tx.eventCircuit.findUnique({ where: { eventYear_slug: { eventYear: input.eventYear, slug: input.circuitId } }, select: { id: true } });
         await tx.registrationGroup.create({
@@ -118,7 +122,7 @@ export async function createEntry(input: CreateEntryInput, replaceEntryIds: stri
         }
         // The riders' reusable profiles ("My riders") take these details.
         await syncRiderModel(ids, { tx, newEntry: true });
-    });
+    }, LOCKED_TX);
 
     if (PAID_STATUSES.includes(input.status)) await settleEntryPaid(entryId, {});
     return { entryId, registrationId: ids[0], status: input.status };

@@ -343,3 +343,35 @@ export async function expireStalePayments(now = new Date()): Promise<number> {
     });
     return count;
 }
+
+/** Only recent cases are finished on their own; older ones go through `npm run repair:paid`. */
+const FINISH_WITHIN_MS = 48 * 3600_000;
+
+/**
+ * Finishes entries whose registration payment is PAID while the entry is still UNPAID: a settle
+ * that stopped half way (a function stopped, a transaction aborted) and no repeated callback came.
+ * The same effects as a repeated success callback, so it is safe to run every minute.
+ */
+export async function finishPaidEntries(now = new Date()): Promise<number> {
+    const stuck = await prisma.payment.findMany({
+        where: {
+            status: 'PAID', registrationGroupId: { not: null }, registrationGroup: { status: 'UNPAID' },
+            createdAt: { gt: new Date(now.getTime() - FINISH_WITHIN_MS) },
+            // Leaves a callback that is settling right now alone.
+            updatedAt: { lt: new Date(now.getTime() - 60_000) },
+        },
+        orderBy: { createdAt: 'asc' },
+        take: 20,
+    });
+    let finished = 0;
+    for (const p of stuck) {
+        try {
+            await sendRightAway(() => applySuccess(p, 'REGISTRATION', p.mpesaReceiptNumber, { repeat: true }));
+            finished++;
+        } catch (err) {
+            console.error(`[Payments] Could not finish paid entry for payment ${p.id}:`, err);
+        }
+    }
+    if (finished) console.warn(`[Payments] Finished ${finished} paid entries that were left unpaid`);
+    return finished;
+}
