@@ -160,13 +160,15 @@ async function validateHeader(event: EventRow, input: DraftHeaderInput) {
 export async function saveDraftHeader(accountId: string, event: EventRow, input: DraftHeaderInput): Promise<{ entryId: string; created: boolean }> {
     const circuit = await validateHeader(event, input);
     const family = input.type === 'family';
+    // Left out: kept. null: cleared. A team name belongs to team entries only.
+    const guardian = input.guardian === null ? { relationship: null, phone: null } : input.guardian;
     const header = {
         circuitId: input.circuitId, eventCircuitId: circuit.id, type: input.type, entryType: entryTypeOf(input.type),
-        teamName: input.type === 'team' ? (input.teamName ?? null) : null,
-        ...(input.hireBike !== undefined ? { hireBike: input.hireBike } : {}),
-        ...(input.isMilitary !== undefined ? { declaredMilitary: input.isMilitary } : {}),
-        ...(family && input.guardian?.relationship !== undefined ? { guardianRelationship: input.guardian.relationship } : {}),
-        ...(family && input.guardian?.phone !== undefined ? { guardianPhone: input.guardian.phone } : {}),
+        ...(input.type !== 'team' ? { teamName: null } : input.teamName !== undefined ? { teamName: input.teamName } : {}),
+        ...(input.hireBike !== undefined ? { hireBike: input.hireBike ?? false } : {}),
+        ...(input.isMilitary !== undefined ? { declaredMilitary: input.isMilitary ?? false } : {}),
+        ...(family && guardian?.relationship !== undefined ? { guardianRelationship: guardian.relationship } : {}),
+        ...(family && guardian?.phone !== undefined ? { guardianPhone: guardian.phone } : {}),
     };
     const wantsBike = async (entry: Pick<RegistrationGroup, 'id' | 'hireBike'> | null) => {
         if (!input.hireBike || entry?.hireBike) return;

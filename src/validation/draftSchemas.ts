@@ -57,15 +57,22 @@ export const addDraftRiderSchema = z.union([
 ]);
 
 /** PUT /entries/draft: what is being entered. */
+/**
+ * PUT /entries/draft. A field left out keeps its stored value (an older tab saving one field
+ * never wipes another); null clears it.
+ */
 export const draftHeaderSchema = z.object({
     circuitId: z.string().trim().min(1).max(40),
     type: z.enum(['individual', 'team', 'family']),
     teamName: optionalText(100),
-    hireBike: z.boolean().optional(),
-    /** Team captain or family guardian: the entry is military (free when declared, as in 2026). */
-    isMilitary: z.boolean().optional(),
+    hireBike: z.boolean().nullable().optional(),
+    /**
+     * Team captain or family guardian: the entry claims to be military (free once an admin
+     * approves it; services/registrations/militaryReview.ts). false or null takes the claim back.
+     */
+    isMilitary: z.boolean().nullable().optional(),
     /** Family entries: the guardian (the account holder). Children's emergency contact defaults to them. */
-    guardian: z.object({ relationship: optionalText(60), phone }).strict().optional(),
+    guardian: z.object({ relationship: optionalText(60), phone }).strict().nullable().optional(),
 }).strict();
 export type DraftHeaderInput = z.infer<typeof draftHeaderSchema>;
 

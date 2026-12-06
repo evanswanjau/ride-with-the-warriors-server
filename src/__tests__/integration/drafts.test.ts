@@ -210,6 +210,29 @@ describe.skipIf(!hasDb)('Saved drafts', () => {
         });
     });
 
+    it('a header field left out keeps its value; null clears it', async () => {
+        const { headers } = await login();
+        await startDraft(headers, { circuitId: 'recon', type: 'team', teamName: 'Hawks', hireBike: true });
+        // An older tab saves the circuit only: the team name and the bike stay.
+        const kept = await startDraft(headers, { circuitId: 'recon', type: 'team' });
+        expect(kept).toMatchObject({ teamName: 'Hawks', hireBike: true });
+        const cleared = await startDraft(headers, { circuitId: 'recon', type: 'team', teamName: null, hireBike: null });
+        expect(cleared).toMatchObject({ teamName: null, hireBike: false });
+    });
+
+    it('isMilitary: false takes the military claim back and the draft is priced normally', async () => {
+        const { headers } = await login();
+        await startDraft(headers, { circuitId: 'blitz', type: 'individual', isMilitary: true });
+        const add = await request.post('/api/v1/entries/draft/riders').set(headers).send({ rider: adult() });
+        expect(add.body.draft.military).toEqual({ status: 'PENDING', note: null });
+        expect(add.body.draft.ready).toBe(false);
+        const off = await startDraft(headers, { circuitId: 'blitz', type: 'individual', isMilitary: false });
+        expect(off).toMatchObject({ military: null, isMilitary: false, ready: true });
+        expect(off.pricing.totalAmount).toBe(add.body.draft.pricing.totalAmount);
+        // Left out after that: stays off.
+        expect((await startDraft(headers, { circuitId: 'blitz', type: 'individual' })).military).toBeNull();
+    });
+
     it('a free entry (military, once an admin approves it) is confirmed without paying', async () => {
         const { headers } = await login();
         const draft = await startDraft(headers);
