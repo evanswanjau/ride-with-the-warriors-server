@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { prisma } from '../storage/prisma.js';
+import { websiteUrl } from '../utils/siteUrl.js';
 
 const router = Router();
 
@@ -23,8 +24,7 @@ router.get('/:id', async (req, res) => {
         }
 
         // fallback to homepage if link not found
-        const WEBSITE_URL = process.env.WEBSITE_URL || 'https://airbornefraternity.com/ride-with-the-warriors';
-        res.redirect(WEBSITE_URL);
+        res.redirect(websiteUrl());
     } catch (error) {
         console.error('Short Link Redirect Error:', error);
         res.status(500).send('Redirect failed');

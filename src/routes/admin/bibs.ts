@@ -6,6 +6,7 @@ import { requireAdmin, AuthenticatedRequest } from '../../middleware/auth.js';
 import { getPricingCategories } from '../../services/pricing.js';
 import { generateBibPdf, BibEntry } from '../../services/bibPdfService.js';
 import { yearParam } from '../../services/events.js';
+import { bibSiteUrl } from '../../utils/siteUrl.js';
 
 export const adminBibsRouter = Router();
 
@@ -94,7 +95,7 @@ adminBibsRouter.post('/generate/start', requireAdmin, async (req: AuthenticatedR
         const jobId = randomUUID();
         jobs.set(jobId, { status: 'generating', processed: 0, total: bibs.length, filename, createdAt: Date.now() });
 
-        const siteUrl = process.env.SITE_URL || 'https://ridewiththewarriors.com';
+        const siteUrl = bibSiteUrl();
 
         // Run generation asynchronously — do not await
         generateBibPdf(bibs, siteUrl, (processed, total) => {

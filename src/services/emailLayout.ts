@@ -3,6 +3,7 @@
  * template (services/emailService.ts sends them).
  */
 import { calculateAge } from './pricing.js';
+import { websiteUrl } from '../utils/siteUrl.js';
 
 // --- CONFIGURATION & CONSTANTS ---
 
@@ -12,7 +13,7 @@ const EVENT_TIME = process.env.EVENT_TIME || '06:00 AM';
 const EVENT_LOCATION = process.env.EVENT_LOCATION || 'Nairobi, Kenya';
 export const EMAIL_FROM = process.env.EMAIL_FROM || 'Ride With The Warriors <noreply@ride.airbornefraternity.org>';
 export const SUPPORT_EMAIL = process.env.SUPPORT_EMAIL || 'ridesupport@airbornefraternity.org';
-export const WEBSITE_URL = process.env.WEBSITE_URL || 'https://airbornefraternity.com/ride-with-the-warriors';
+export const WEBSITE_URL = websiteUrl();
 
 export const C = {
   bg: '#f5f2eb',

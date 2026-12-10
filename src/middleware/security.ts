@@ -2,7 +2,7 @@
  * HTTP hardening: security headers, the CORS allowlist and the error response.
  *
  * CORS_ORIGINS is a comma-separated list of browser origins allowed to call the
- * API, e.g. "https://ridewiththewarriors.com,https://*.vercel.app". A "*" inside
+ * API, e.g. "https://airbornefraternity.com,https://*.vercel.app". A "*" inside
  * an entry matches one subdomain label. Local and test always allow
  * http://localhost:* and http://127.0.0.1:*. When CORS_ORIGINS is not set in UAT
  * or production every origin is allowed (the old behaviour) and src/config.ts

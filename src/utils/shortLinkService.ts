@@ -1,10 +1,11 @@
 import { prisma } from '../storage/prisma.js';
 // @ts-expect-error - shorturly doesn't have types
 import Shurly from 'shorturly';
+import { websiteUrl } from './siteUrl.js';
 
 const shurly = new Shurly();
 
-const WEBSITE_URL = process.env.WEBSITE_URL || 'https://airbornefraternity.com/ride-with-the-warriors';
+const WEBSITE_URL = websiteUrl();
 // SHORT_LINK_BASE should be the public URL of the backend (e.g., https://api.airbornefraternity.org)
 // If not explicitly set, we'll assume it's on the main website domain for simplicity if they have a redirector there.
 // However, the USER asked for a shortener, so we'll likely use the backend URL /s/:id.
