@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { idNumberString } from './idNumber.js';
 import { FAMILY_AGE_BANDS } from '../services/registrations/familyAges.js';
 
 const kenyanPhoneRegex = /^(?:254|\+254|0)?(7|1)\d{8}$/;
@@ -19,10 +20,7 @@ const phoneSchema = z
   .transform((v) => v.replace(/\s+/g, ''))
   .refine((v) => kenyanPhoneRegex.test(v), 'Invalid Kenyan phone number (e.g., 0712345678)');
 
-const idNumberSchema = z
-  .string()
-  .min(1, 'ID/Passport is required')
-  .refine((v) => /^\d{4,10}$/.test(v), 'ID must be 4-10 digits only');
+const idNumberSchema = idNumberString().refine((v) => v !== '', 'ID/Passport is required');
 
 export const riderDetailsSchema = z.object({
   firstName: z.string().min(1, 'First name is required'),

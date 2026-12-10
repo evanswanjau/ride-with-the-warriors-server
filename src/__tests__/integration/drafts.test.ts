@@ -264,6 +264,21 @@ describe.skipIf(!hasDb)('Saved drafts', () => {
         expect(add.body.draft.missing).toEqual([expect.objectContaining({ code: 'ALREADY_REGISTERED' })]);
     });
 
+    it('a passport number is accepted and a paid rider with it is found again, however it is typed', async () => {
+        const first = await login();
+        await startDraft(first.headers);
+        const add = await request.post('/api/v1/entries/draft/riders').set(first.headers).send({ rider: adult({ idNumber: 'ak 123 4567' }) });
+        expect(add.status).toBe(201);
+        expect(add.body.draft.riders[0].idNumber).toBe('AK1234567');
+        await request.post('/api/v1/registrations/pay/stk-push').set(first.headers).send({ entryId: add.body.draft.id, phoneNumber: PHONE });
+        await callback(dtb.refs[0], 'success');
+
+        const second = await login();
+        await startDraft(second.headers);
+        const again = await request.post('/api/v1/entries/draft/riders').set(second.headers).send({ rider: adult({ idNumber: 'AK1234567' }) });
+        expect(again.body.draft.missing).toEqual([expect.objectContaining({ code: 'ALREADY_REGISTERED' })]);
+    });
+
     it('another account cannot read or pay the entry', async () => {
         const owner = await login();
         const draft = await startDraft(owner.headers);

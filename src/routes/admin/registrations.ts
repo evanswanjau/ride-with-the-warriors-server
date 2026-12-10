@@ -10,6 +10,7 @@ import {
 } from '../../services/adminRegistrations.js';
 import { yearParam } from '../../services/events.js';
 import { registrationTotals } from '../../services/dashboardStats.js';
+import { idNumberString } from '../../validation/idNumber.js';
 import { militaryEntries } from '../../services/registrations/militaryEntries.js';
 
 export const adminRegistrationsRouter = Router();
@@ -93,7 +94,7 @@ adminRegistrationsRouter.get('/', requireAdmin, async (req, res) => {
 // (PATCH /me/riders/:id refuses it), so this is the only way, and it is audited
 // with the old and new value on top of the generic admin audit row.
 const idNumberSchema = z.object({
-    idNumber: z.string().trim().min(4, 'Enter the ID or passport number').max(30),
+    idNumber: idNumberString().refine(v => v !== '', 'Enter the ID or passport number'),
     reason: z.string().trim().min(3, 'Give a reason for the change').max(500),
 });
 

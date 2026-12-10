@@ -5,6 +5,7 @@
  */
 import { z } from 'zod';
 import { parseDob } from '../services/riderProfiles.js';
+import { idNumberString } from './idNumber.js';
 
 const kenyanPhone = /^(?:254|\+254|0)?(7|1)\d{8}$/;
 
@@ -21,8 +22,7 @@ const dob = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use the format YYYY-MM-DD')
     .refine((v) => parseDob(v)! <= new Date(), 'Date of birth cannot be in the future')
     .refine((v) => Number(v.slice(0, 4)) >= 1900, 'Invalid date');
 
-const idNumber = z.string().trim()
-    .refine((v) => v === '' || /^\d{4,10}$/.test(v), 'ID must be 4-10 digits only')
+const idNumber = idNumberString()
     .transform((v) => (v === '' ? null : v))
     .nullable().optional();
 

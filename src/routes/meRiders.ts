@@ -18,6 +18,7 @@ import { prisma } from '../storage/prisma.js';
 import { requireUser, type UserRequest } from '../middleware/userAuth.js';
 import { writeAccountAudit } from '../middleware/adminAudit.js';
 import { DUPLICATE_RIDER_MESSAGE, editProfile, normaliseIdNumber, parseDob, ProfileEditError, riderMatchKey } from '../services/riderProfiles.js';
+import { idNumberString } from '../validation/idNumber.js';
 
 export const meRidersRouter = Router();
 meRidersRouter.use(requireUser);
@@ -37,7 +38,7 @@ const fields = {
     lastName: z.string().trim().min(1, 'Last name is required').max(100),
     dob: dob.nullable().optional(),
     gender: z.enum(['male', 'female']).nullable().optional(),
-    idNumber: z.string().trim().max(30).nullable().optional(),
+    idNumber: idNumberString().nullable().optional(),
     email: z.string().trim().toLowerCase().email('Invalid email').max(200).nullable().optional().or(z.literal('').transform(() => null)),
     phoneNumber: phone,
     tshirtSize: text(10),

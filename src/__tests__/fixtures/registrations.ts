@@ -68,9 +68,11 @@ export const invalidEmails = [
 ];
 
 export const invalidIdNumbers = [
-    '123',           // Too short (IDs/passports are 4-10 digits)
-    '12345678901',   // Too long (11 digits)
-    'abcd1234',      // Contains letters
+    '123',           // Too short (national IDs are 4-10 digits)
+    'AB123',         // Too short for a passport (6-12 letters and digits)
+    'AB1234567890X', // Too long for a passport (13)
+    '1234567890123', // Too long (13 digits)
+    'AB-123456',     // Only letters and digits
 ];
 
 // Admin fixtures
