@@ -158,14 +158,8 @@ export async function buildQuote(input: {
   | { familyDetails: { riders: Record<'cubs' | 'champs' | 'tigers', Array<unknown>> } };
   /** The transaction's client when called inside one (see getPricingCategories). */
   client?: Pick<Prisma.TransactionClient, 'pricingCategory'>;
-  /**
-   * An admin approved the entry as military (services/registrations/militaryReview.ts). Military
-   * details alone (rank, service, a ticked box) no longer make an entry free.
-   */
-  militaryApproved?: boolean;
 }): Promise<QuoteResult> {
   const event = input.event ?? await currentEvent();
-  const militaryFree = input.militaryApproved === true;
   const categories = await getPricingCategories(event.year, input.client);
   const lineItems: PricingLineItem[] = [];
   const classifications: Classification[] = [];
@@ -177,7 +171,7 @@ export async function buildQuote(input: {
     const age = calculateAge(rider.dob, event.date ?? null);
     const classification = getClassification(categories, input.circuitId, 'individual', age);
 
-    const isMilitary = militaryFree && (rider.isMilitary || !!rider.service || !!rider.rank || !!rider.serviceNumber);
+    const isMilitary = rider.isMilitary || !!rider.service || !!rider.rank || !!rider.serviceNumber;
     const individualPrice = isMilitary ? 0 : classification.price;
     totalAmount = individualPrice;
 
@@ -193,7 +187,7 @@ export async function buildQuote(input: {
     const team = (input.payload as { teamDetails: { teamName: string; isMilitary?: boolean } }).teamDetails;
     const classification = getClassification(categories, input.circuitId, 'team');
     
-    const teamMilitary = militaryFree && !!team.isMilitary;
+    const teamMilitary = !!team.isMilitary;
     const teamPrice = teamMilitary ? 0 : classification.price;
     totalAmount = teamPrice;
     
@@ -212,7 +206,7 @@ export async function buildQuote(input: {
         riders: Record<'cubs' | 'champs' | 'tigers', Array<unknown>> 
       };
     }).familyDetails;
-    const guardianMilitary = militaryFree && !!family.guardian.isMilitary;
+    const guardianMilitary = !!family.guardian.isMilitary;
 
     for (const catId of ['cubs', 'champs', 'tigers'] as const) {
       const riders = family.riders[catId] ?? [];

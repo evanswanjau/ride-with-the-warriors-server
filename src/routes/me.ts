@@ -335,8 +335,8 @@ meRouter.patch('/riders/:id', async (req: UserRequest, res, next) => {
         let requoted: { from: unknown; to: unknown } | null = null;
 
         const entryUpdate: Prisma.RegistrationGroupUpdateInput = {};
-        // A saved draft is re-priced the way every draft change is (refreshDraft): its military
-        // approval, family and team rules apply, and it waits while a prompt is out.
+        // A saved draft is re-priced the way every draft change is (refreshDraft): the military,
+        // family and team rules apply, and it waits while a prompt is out.
         const draft = entry?.draftKey && entry.status === 'UNPAID' ? entry : null;
         if (draft) {
             if ('dob' in update) update.dobDate = parseDob(update.dob as string);

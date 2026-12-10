@@ -25,7 +25,6 @@ vi.mock('../../services/emailService.js', async (importOriginal) => ({
 import { prisma } from '../../storage/prisma.js';
 import { sendConfirmationEmail } from '../../services/emailService.js';
 import { adult, callback, cleanEntries, login, PHONE, request } from '../fixtures/entryFlows.js';
-import { reviewMilitary } from '../../services/registrations/militaryReview.js';
 
 const hasDb = !!process.env.DATABASE_URL;
 
@@ -222,24 +221,26 @@ describe.skipIf(!hasDb)('Saved drafts', () => {
 
     it('isMilitary: false takes the military claim back and the draft is priced normally', async () => {
         const { headers } = await login();
-        await startDraft(headers, { circuitId: 'blitz', type: 'individual', isMilitary: true });
-        const add = await request.post('/api/v1/entries/draft/riders').set(headers).send({ rider: adult() });
-        expect(add.body.draft.military).toEqual({ status: 'PENDING', note: null });
-        expect(add.body.draft.ready).toBe(false);
-        const off = await startDraft(headers, { circuitId: 'blitz', type: 'individual', isMilitary: false });
-        expect(off).toMatchObject({ military: null, isMilitary: false, ready: true });
-        expect(off.pricing.totalAmount).toBe(add.body.draft.pricing.totalAmount);
+        const team = { circuitId: 'recon', type: 'team', teamName: 'Hawks' };
+        const on = await startDraft(headers, { ...team, isMilitary: true });
+        await request.post('/api/v1/entries/draft/riders').set(headers).send({ rider: adult() });
+        const priced = (await request.get('/api/v1/entries/draft').set(headers)).body.draft;
+        expect(on.isMilitary).toBe(true);
+        expect(priced.pricing.totalAmount).toBe(0);
+        const off = await startDraft(headers, { ...team, isMilitary: false });
+        expect(off.isMilitary).toBe(false);
+        expect(off.pricing.totalAmount).toBeGreaterThan(0);
         // Left out after that: stays off.
-        expect((await startDraft(headers, { circuitId: 'blitz', type: 'individual' })).military).toBeNull();
+        expect((await startDraft(headers, team)).isMilitary).toBe(false);
     });
 
-    it('a free entry (military, once an admin approves it) is confirmed without paying', async () => {
+    it('a free entry (military, free when declared) is confirmed without paying, no approval', async () => {
         const { headers } = await login();
         const draft = await startDraft(headers);
         const add = await request.post('/api/v1/entries/draft/riders').set(headers).send({ rider: adult({ isMilitary: true, serviceNumber: 'KA123' }) });
-        expect(add.body.draft.military).toEqual({ status: 'PENDING', note: null });
-        await reviewMilitary(add.body.draft.riders[0].id, 'approve', 'admin@test.local');
-        expect((await request.get('/api/v1/entries/draft').set(headers)).body.draft.pricing.totalAmount).toBe(0);
+        expect(add.body.draft).toMatchObject({ ready: true, missing: [] });
+        expect(add.body.draft.military).toBeUndefined();
+        expect(add.body.draft.pricing.totalAmount).toBe(0);
         const push = await request.post('/api/v1/registrations/pay/stk-push').set(headers).send({ entryId: draft.id, phoneNumber: PHONE });
         expect(push.body.error.code).toBe('NO_PAYMENT_NEEDED');
         const confirm = await request.post('/api/v1/entries/draft/confirm').set(headers);

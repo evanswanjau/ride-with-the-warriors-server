@@ -22,7 +22,6 @@ vi.mock('../../services/dtbService.js', () => ({
 import { prisma } from '../../storage/prisma.js';
 import { PLACE_HOLD_MS } from '../../services/riderCap.js';
 import { EXPIRE_AFTER_MS, finishPaidEntries } from '../../services/payments.js';
-import { reviewMilitary } from '../../services/registrations/militaryReview.js';
 import { createEntry } from '../../services/registrations/entries.js';
 import type { ValidPayload } from '../../validation/registrationSchemas.js';
 import type { PricingResult } from '../../services/pricing.js';
@@ -134,14 +133,13 @@ describe.skipIf(!hasDb)('Place holds while paying', () => {
         expect(PLACE_HOLD_MS).toBe(EXPIRE_AFTER_MS);
     });
 
-    it('a free (approved military) entry cannot take a place another prompt holds', async () => {
+    it('a free (military) entry cannot take a place another prompt holds', async () => {
         await setCap(1);
         const paying = await readyDraft();
         expect((await pay(paying)).status).toBe(200);
         const { headers } = await login();
         await request.put('/api/v1/entries/draft').set(headers).send({ circuitId: 'blitz', type: 'individual' });
         const add = await request.post('/api/v1/entries/draft/riders').set(headers).send({ rider: adult({ isMilitary: true, serviceNumber: 'KA9' }) });
-        await reviewMilitary(add.body.draft.riders[0].id, 'approve', 'admin@test.local');
         const confirm = await request.post('/api/v1/entries/draft/confirm').set(headers);
         expect(confirm.status).toBe(409);
         expect(confirm.body.error.code).toBe('PLACES_HELD');

@@ -31,9 +31,8 @@ export async function missingForPayment(entry: RegistrationGroup, event: EventRo
 }
 
 /**
- * A saved draft is re-priced (and its military claim brought up to date) before it is paid or
- * confirmed, so a price stored under older rules is never trusted: a military draft saved
- * before the approval rule waits for an admin like a new one. Refused while a prompt is out.
+ * A saved draft is re-priced before it is paid or confirmed, so a price stored under older
+ * rules is never trusted. Refused while a prompt is out.
  */
 async function freshDraft(entry: RegistrationGroup, event: EventRow): Promise<RegistrationGroup> {
     if (!entry.draftKey || entry.status !== 'UNPAID') return entry;
@@ -130,7 +129,7 @@ export async function startEntryPayment(stored: RegistrationGroup, riderId: stri
 }
 
 /**
- * Confirms a saved draft that costs nothing (a military entry an admin approved): it becomes
+ * Confirms a saved draft that costs nothing (a military entry, free when declared): it becomes
  * PAID, gets its bibs and confirmations. Refused when it is not complete, costs money, or the
  * event has no room for its riders (counting places other prompts hold).
  */

@@ -21,7 +21,6 @@ import { checkDraft, type Missing } from './draftCheck.js';
 import type { DraftHeaderInput } from '../../validation/draftSchemas.js';
 import { invitesOf, pendingInvitesOf } from './teamInviteViews.js';
 import { waitlistPlace } from './waitlist.js';
-import { syncMilitaryClaim } from './militaryReview.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -100,10 +99,9 @@ async function applyGuardian(tx: Tx, entry: RegistrationGroup) {
 
 /** Re-prices the draft, fills in the family guardian, and keeps its bike hire on its first rider. */
 export async function refreshDraft(tx: Tx, entryId: string, event: EventRow) {
-    const found = await tx.registrationGroup.findUniqueOrThrow({ where: { id: entryId } });
-    await applyGuardian(tx, found);
+    const entry = await tx.registrationGroup.findUniqueOrThrow({ where: { id: entryId } });
+    await applyGuardian(tx, entry);
     const rows = await draftRows(tx, entryId);
-    const entry = await syncMilitaryClaim(tx, found, rows);
     const price = await priceDraft(entry, rows, event, tx);
     await writeDraftPrice(tx, entry, rows.map(r => r.id), price);
     await syncBikeHire(tx, entry, rows, event);
@@ -226,9 +224,6 @@ export async function entryView(entryId: string, event: EventRow) {
         teamName: entry.teamName,
         hireBike: entry.hireBike,
         isMilitary: entry.declaredMilitary,
-        // null: not a military entry. PENDING: waiting for the organisers; APPROVED: free;
-        // REJECTED: normal price, with the organisers' note.
-        military: entry.militaryReview ? { status: entry.militaryReview, note: entry.militaryReview === 'REJECTED' ? entry.militaryReviewNote : null } : null,
         guardian,
         invites: entry.type === 'team' ? await invitesOf(entry.id) : [],
         waitlist: entry.status === 'UNPAID' ? await waitlistPlace(entry.id) : null,
