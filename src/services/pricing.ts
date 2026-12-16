@@ -206,7 +206,7 @@ export async function buildQuote(input: {
         riders: Record<'cubs' | 'champs' | 'tigers', Array<unknown>> 
       };
     }).familyDetails;
-    const guardianMilitary = !!family.guardian.isMilitary;
+    const guardianMilitary = !!family.guardian?.isMilitary;
 
     for (const catId of ['cubs', 'champs', 'tigers'] as const) {
       const riders = family.riders[catId] ?? [];
