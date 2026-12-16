@@ -48,6 +48,9 @@ function riderView(r: Reg) {
         email: r.email,
         phoneNumber: r.phoneNumber,
         bikeHire: r.bikeHire ? { id: r.bikeHire.id, status: r.bikeHire.status, amount: r.bikeHire.amount } : null,
+        // A team paying rider by rider: this rider's share and when their pay link went out.
+        amountKes: r.amountKes,
+        payLinkSentAt: r.payLinkSentAt,
     };
 }
 
@@ -94,6 +97,8 @@ meRouter.get('/history', async (req: UserRequest, res, next) => {
                     circuitId: group?.circuitId ?? primary.circuitId,
                     teamName: group?.teamName ?? null,
                     status: group?.status ?? primary.status,
+                    payMode: group?.payMode ?? 'CAPTAIN',
+                    splitStartedAt: group?.splitStartedAt ?? null,
                     // Payment is made against the primary row.
                     paymentRegistrationId: primary.id,
                     totalAmount: group?.totalAmount ?? rows.reduce((sum, r) => sum + (r.amountKes ?? 0), 0),
@@ -110,7 +115,10 @@ meRouter.get('/history', async (req: UserRequest, res, next) => {
                 type: r.registrationGroup?.type ?? r.type,
                 circuitId: r.registrationGroup?.circuitId ?? r.circuitId,
                 teamName: r.registrationGroup?.teamName ?? null,
-                status: r.registrationGroup?.status ?? r.status,
+                payMode: r.registrationGroup?.payMode ?? 'CAPTAIN',
+                splitStartedAt: r.registrationGroup?.splitStartedAt ?? null,
+                // A team paying rider by rider: this rider's own status.
+                status: r.registrationGroup?.splitStartedAt ? r.status : r.registrationGroup?.status ?? r.status,
                 paymentRegistrationId: null,
                 totalAmount: null,
                 createdAt: r.createdAt,
@@ -154,7 +162,12 @@ meRouter.post('/bike-hire', async (req: UserRequest, res, next) => {
             return res.status(400).json({ error: { code: 'ALREADY_EXISTS', message: 'A bike is already booked for this registration.' } });
         }
 
-        const unpaid = entry.status === 'UNPAID';
+        const split = !!entry.splitStartedAt;
+        if (split && reg.status === 'UNPAID') {
+            // The shares are fixed; a bike is booked on its own once the rider has paid.
+            return res.status(409).json({ error: { code: 'PAY_SHARE_FIRST', message: 'Pay this rider\'s share first, then book the bike.' } });
+        }
+        const unpaid = entry.status === 'UNPAID' && !split;
         // The fee is the registration's event's bike hire price; its stock may be limited.
         const event = await eventForYear(reg.eventYear);
         if (await bikesLeft(event) === 0) return res.status(409).json({ error: BIKES_SOLD_OUT });

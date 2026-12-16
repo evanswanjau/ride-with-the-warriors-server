@@ -6,7 +6,8 @@
 import type { Payment } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
 import { amountDue } from './registrations/entries.js';
-import { settleEntryPaid } from './registrations/settlement.js';
+import { settleEntryPaid, settleRiderPaid } from './registrations/settlement.js';
+import { releaseRiderPlace } from './riderCap.js';
 import { assignTicketNumbers } from './numbering.js';
 import { smsService } from './smsService.js';
 import { sendRaffleConfirmationEmail } from './emailService.js';
@@ -16,6 +17,15 @@ import type { PaymentPurpose } from './payments.js';
 export async function applySuccess(p: Payment, purpose: PaymentPurpose | null, receipt: string | null, opts: { repeat?: boolean } = {}) {
     switch (purpose) {
         case 'REGISTRATION': {
+            if (p.riderShare && p.registrationId) {
+                // Team split payment: this rider's share (services/registrations/splitPayment.ts).
+                const rider = await settleRiderPaid(p.registrationId, receipt);
+                if (!rider && !opts.repeat) console.warn(`[Payments] ${p.checkoutRequestId} paid the share of rider ${p.registrationId}, who was not unpaid. Check for a double charge.`);
+                if (rider?.phoneNumber) {
+                    await smsService.sendSMS([rider.phoneNumber], `Hi ${rider.firstName}, your payment of KES ${p.amount} for Ride With The Warriors cycling registration (BIB: ${rider.bibNumber ?? 'pending'}) is confirmed. Thank you!`, { template: 'sms:registration-paid', dedupeKey: `sms:registration-paid:${p.id}` });
+                }
+                return;
+            }
             const entry = p.registrationGroupId ? await prisma.registrationGroup.findUnique({ where: { id: p.registrationGroupId } }) : null;
             if (!entry) return;
             if (entry.status !== 'UNPAID') {
@@ -88,6 +98,10 @@ export async function applySuccess(p: Payment, purpose: PaymentPurpose | null, r
 export async function applyFailure(p: Payment, purpose: PaymentPurpose, reason: string) {
     switch (purpose) {
         case 'REGISTRATION':
+            if (p.riderShare && p.registrationId) {
+                await releaseRiderPlace(p.registrationId);
+                return;
+            }
             if (p.registrationGroupId) {
                 await prisma.registrationGroup.updateMany({
                     where: { id: p.registrationGroupId, status: 'UNPAID' },

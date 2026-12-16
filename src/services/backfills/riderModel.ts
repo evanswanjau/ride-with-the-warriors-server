@@ -84,7 +84,7 @@ async function refreshGroups(tx: Tx, report: RiderModelReport, groupIds?: string
     const groups = await tx.registrationGroup.findMany({
         where: groupIds ? { id: { in: groupIds } } : {},
         select: {
-            id: true, status: true, totalAmount: true, accountId: true,
+            id: true, status: true, totalAmount: true, accountId: true, splitStartedAt: true,
             registrations: {
                 select: { status: true, amountKes: true, createdAt: true, accountId: true },
                 orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }, { id: 'asc' }],
@@ -93,7 +93,9 @@ async function refreshGroups(tx: Tx, report: RiderModelReport, groupIds?: string
     });
     for (const g of groups) {
         if (g.registrations.length === 0) continue;
-        const status = groupStatus(g.registrations);
+        // A team paying rider by rider is unpaid until its last rider has paid.
+        const partlyPaid = g.splitStartedAt && g.registrations.some(r => r.status === 'UNPAID');
+        const status = partlyPaid ? 'UNPAID' : groupStatus(g.registrations);
         const totalAmount = g.registrations.reduce((sum, r) => sum + (r.amountKes ?? 0), 0);
         // The first rider (position 0) is the one who registered.
         const primary = g.registrations[0];

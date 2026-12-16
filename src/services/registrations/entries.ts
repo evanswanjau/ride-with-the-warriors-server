@@ -60,7 +60,9 @@ export const entryCode = () => Math.random().toString(36).substring(2, 11).toUpp
 /** Removes the account's own UNPAID entries made by the old form (never ones with a payment in progress or made). */
 async function removeDrafts(tx: Tx, entryIds: string[]) {
     // A saved draft (draftKey) is kept: it is edited in place, never replaced.
-    const drafts = await tx.registrationGroup.findMany({ where: { id: { in: entryIds }, status: 'UNPAID', draftKey: null }, select: { id: true } });
+    const drafts = await tx.registrationGroup.findMany({ where: { id: { in: entryIds }, status: 'UNPAID', draftKey: null }, select: { id: true, splitStartedAt: true } });
+    // A team whose riders are paying one by one is never replaced.
+    if (drafts.some(d => d.splitStartedAt)) throw new RegistrationLockedError();
     const ids = drafts.map(d => d.id);
     if (ids.length === 0) return;
     const locked = await tx.payment.count({ where: { registrationGroupId: { in: ids }, status: { in: ['PENDING', 'PAID'] } } });

@@ -76,32 +76,49 @@ export async function assertRoom(tx: Tx, event: { year: number; riderCap: number
 const heldEntries = (eventYear: number, exceptEntryId: string, now: Date) =>
     ({ eventYear, id: { not: exceptEntryId }, status: 'UNPAID' as const, placeHeldUntil: { gt: now } });
 
-/** Riders of other unpaid entries whose payment prompt holds their places now. */
-function heldRiders(tx: Tx, eventYear: number, exceptEntryId: string, now: Date): Promise<number> {
+/** Team split payment: riders whose own prompt holds their place (Registration.placeHeldUntil). */
+const heldOwnPlaces = (eventYear: number, exceptRiderId: string, now: Date) =>
+    ({ eventYear, id: { not: exceptRiderId }, status: 'UNPAID' as const, placeHeldUntil: { gt: now } });
+
+type Except = { entryId: string; riderId?: string };
+
+/** Riders whose places a payment prompt holds now: their entry's, or their own (split payment). */
+function heldRiders(tx: Tx, eventYear: number, except: Except, now: Date): Promise<number> {
     return tx.registration.count({
-        where: { eventYear, status: 'UNPAID', registrationGroup: heldEntries(eventYear, exceptEntryId, now) },
+        where: {
+            eventYear, status: 'UNPAID',
+            OR: [
+                { registrationGroup: heldEntries(eventYear, except.entryId, now) },
+                heldOwnPlaces(eventYear, except.riderId ?? '', now),
+            ],
+        },
     });
 }
 
 /** Seconds until the earliest of those holds ends (at least 1). */
-async function secondsUntilAHoldEnds(tx: Tx, eventYear: number, exceptEntryId: string, now: Date): Promise<number> {
-    const { _min } = await tx.registrationGroup.aggregate({ where: heldEntries(eventYear, exceptEntryId, now), _min: { placeHeldUntil: true } });
-    const ends = _min.placeHeldUntil?.getTime() ?? now.getTime();
-    return Math.max(1, Math.ceil((ends - now.getTime()) / 1000));
+async function secondsUntilAHoldEnds(tx: Tx, eventYear: number, except: Except, now: Date): Promise<number> {
+    const [entries, riders] = await Promise.all([
+        tx.registrationGroup.aggregate({ where: heldEntries(eventYear, except.entryId, now), _min: { placeHeldUntil: true } }),
+        tx.registration.aggregate({ where: heldOwnPlaces(eventYear, except.riderId ?? '', now), _min: { placeHeldUntil: true } }),
+    ]);
+    const ends = [entries._min.placeHeldUntil, riders._min.placeHeldUntil].filter((d): d is Date => !!d).map(d => d.getTime());
+    return Math.max(1, Math.ceil(((ends.length ? Math.min(...ends) : now.getTime()) - now.getTime()) / 1000));
 }
 
 /**
  * Under the bib lock: refuses when the entry's riders do not fit next to the paid riders
- * (RiderCapReachedError) or only next to the places other entries' prompts hold (PlacesHeldError).
+ * (RiderCapReachedError) or only next to the places other prompts hold (PlacesHeldError).
+ * `exceptRiderId`: a split-payment rider's own hold does not count against them.
  */
 export async function assertRoomWithHolds(
-    tx: Tx, event: { year: number; riderCap: number | null }, entryId: string, riders: number, now = new Date(),
+    tx: Tx, event: { year: number; riderCap: number | null }, entryId: string, riders: number, now = new Date(), exceptRiderId?: string,
 ): Promise<void> {
     if (event.riderCap === null) return;
     await assertRoom(tx, event, riders);
-    const held = await heldRiders(tx, event.year, entryId, now);
+    const except = { entryId, riderId: exceptRiderId };
+    const held = await heldRiders(tx, event.year, except, now);
     if (await paidRiders(tx, event.year) + held + riders > event.riderCap) {
-        throw new PlacesHeldError(await secondsUntilAHoldEnds(tx, event.year, entryId, now));
+        throw new PlacesHeldError(await secondsUntilAHoldEnds(tx, event.year, except, now));
     }
 }
 
@@ -112,6 +129,20 @@ export async function holdPlaces(
     if (event.riderCap === null) return;
     await assertRoomWithHolds(tx, event, entryId, riders, now);
     await tx.registrationGroup.update({ where: { id: entryId }, data: { placeHeldUntil: new Date(now.getTime() + PLACE_HOLD_MS) } });
+}
+
+/** Team split payment: before one rider's prompt, holds that rider's place only. */
+export async function holdRiderPlace(
+    tx: Tx, event: { year: number; riderCap: number | null }, riderId: string, now = new Date(),
+): Promise<void> {
+    if (event.riderCap === null) return;
+    await assertRoomWithHolds(tx, event, '', 1, now, riderId);
+    await tx.registration.update({ where: { id: riderId }, data: { placeHeldUntil: new Date(now.getTime() + PLACE_HOLD_MS) } });
+}
+
+/** A split-payment rider's prompt failed or was refused: their place goes back at once. */
+export async function releaseRiderPlace(riderId: string): Promise<void> {
+    await prisma.registration.updateMany({ where: { id: riderId, placeHeldUntil: { not: null } }, data: { placeHeldUntil: null } });
 }
 
 /** The prompt failed or was refused: the places go back at once. */

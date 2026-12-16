@@ -139,7 +139,7 @@ describe.skipIf(!hasDb)('Place holds while paying', () => {
         expect((await pay(paying)).status).toBe(200);
         const { headers } = await login();
         await request.put('/api/v1/entries/draft').set(headers).send({ circuitId: 'blitz', type: 'individual' });
-        const add = await request.post('/api/v1/entries/draft/riders').set(headers).send({ rider: adult({ isMilitary: true, serviceNumber: 'KA9' }) });
+        await request.post('/api/v1/entries/draft/riders').set(headers).send({ rider: adult({ isMilitary: true, serviceNumber: 'KA9' }) });
         const confirm = await request.post('/api/v1/entries/draft/confirm').set(headers);
         expect(confirm.status).toBe(409);
         expect(confirm.body.error.code).toBe('PLACES_HELD');

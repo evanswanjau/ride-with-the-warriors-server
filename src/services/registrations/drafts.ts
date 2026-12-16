@@ -165,6 +165,8 @@ export async function saveDraftHeader(accountId: string, event: EventRow, input:
         ...(input.type !== 'team' ? { teamName: null } : input.teamName !== undefined ? { teamName: input.teamName } : {}),
         ...(input.hireBike !== undefined ? { hireBike: input.hireBike ?? false } : {}),
         ...(input.isMilitary !== undefined ? { declaredMilitary: input.isMilitary ?? false } : {}),
+        // Only a team pays rider by rider (services/registrations/splitPayment.ts).
+        ...(input.type !== 'team' ? { payMode: 'CAPTAIN' } : input.payMode !== undefined ? { payMode: input.payMode ?? 'CAPTAIN' } : {}),
         ...(family && guardian?.relationship !== undefined ? { guardianRelationship: guardian.relationship } : {}),
         ...(family && guardian?.phone !== undefined ? { guardianPhone: guardian.phone } : {}),
     };
@@ -224,6 +226,8 @@ export async function entryView(entryId: string, event: EventRow) {
         teamName: entry.teamName,
         hireBike: entry.hireBike,
         isMilitary: entry.declaredMilitary,
+        payMode: entry.payMode,
+        splitStartedAt: entry.splitStartedAt,
         guardian,
         invites: entry.type === 'team' ? await invitesOf(entry.id) : [],
         waitlist: entry.status === 'UNPAID' ? await waitlistPlace(entry.id) : null,
@@ -254,6 +258,8 @@ export async function entryView(entryId: string, event: EventRow) {
             category: r.category,
             amount: r.amountKes ?? 0,
             bibNumber: r.bibNumber,
+            status: r.status,
+            payLinkSentAt: r.payLinkSentAt,
         })),
         ready: entry.status === 'UNPAID' && missing.length === 0,
         missing,

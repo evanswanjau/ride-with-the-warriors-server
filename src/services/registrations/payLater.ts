@@ -11,7 +11,8 @@ import { eventForYear } from '../events.js';
 import { amountDue } from './entries.js';
 import { DraftError } from './drafts.js';
 import { hashToken, newToken, payLink, queueLinkMessage } from './entryMessages.js';
-import { missingForPayment, startEntryPayment, type PaymentReply } from './entryPayment.js';
+import { missingForPayment, SPLIT_PAYMENT, startEntryPayment, type PaymentReply } from './entryPayment.js';
+import { isSplit, payShareByLink, sharePage } from './splitPayment.js';
 
 /** 12 random bytes: a 16-character link token, short enough for an SMS. */
 const PAY_TOKEN_BYTES = 12;
@@ -21,6 +22,10 @@ export async function sendPayLink(accountId: string, entryId: string, opts: { ph
     const entry = await prisma.registrationGroup.findUnique({ where: { id: entryId } });
     if (!entry || entry.accountId !== accountId) throw new DraftError(404, 'NOT_FOUND', 'Entry not found');
     if (entry.status !== 'UNPAID') throw new DraftError(409, 'ALREADY_PAID', 'This entry is already paid.');
+    if (isSplit(entry)) {
+        const e = SPLIT_PAYMENT.body.error as { code: string; message: string };
+        throw new DraftError(409, e.code, e.message);
+    }
     const event = await eventForYear(entry.eventYear);
     const missing = await missingForPayment(entry, event);
     if (missing.length) throw new DraftError(409, 'ENTRY_INCOMPLETE', missing[0].message, { missing });
@@ -50,10 +55,13 @@ async function byToken(token: string): Promise<RegistrationGroup | null> {
     return prisma.registrationGroup.findUnique({ where: { payLinkHash: hashToken(token) } });
 }
 
-/** What the pay page shows: the amount and who it is for (first names only), and the status. */
+/**
+ * What the pay page shows: the amount and who it is for (first names only), and the status.
+ * A team rider's own link (splitPayment.ts) shows their share only, with `share: true`.
+ */
 export async function payPage(token: string) {
     const entry = await byToken(token);
-    if (!entry) return null;
+    if (!entry) return sharePage(token);
     const riders = await prisma.registration.findMany({
         where: { registrationGroupId: entry.id },
         orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }],
@@ -70,6 +78,7 @@ export async function payPage(token: string) {
         teamName: entry.teamName,
         amount: amountDue(entry),
         currency: 'KES',
+        share: false,
         paymentFailed: entry.paymentFailed,
         paymentFailureReason: entry.paymentFailureReason,
         riders: riders.map(r => ({ firstName: r.firstName, category: r.category, bibNumber: r.bibNumber })),
@@ -79,7 +88,7 @@ export async function payPage(token: string) {
 /** The M-Pesa prompt from the pay link. Null when the link is unknown or was replaced. */
 export async function payByLink(token: string, phoneNumber: string): Promise<PaymentReply | null> {
     const entry = await byToken(token);
-    if (!entry) return null;
+    if (!entry) return payShareByLink(token, phoneNumber);
     const first = await prisma.registration.findFirst({
         where: { registrationGroupId: entry.id },
         orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }],

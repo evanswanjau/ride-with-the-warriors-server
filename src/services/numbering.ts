@@ -107,7 +107,8 @@ async function nextBibInRange(
 }
 
 /**
- * Assigns bibs to every rider of the registration's entry that doesn't have one.
+ * Assigns bibs to every rider of the registration's entry that doesn't have one (an unpaid
+ * rider of a team paying rider by rider gets theirs when they pay).
  * Returns the entry's riders in position order (with bibNumber filled where possible).
  */
 export async function assignBibs(registrationId: string) {
@@ -132,7 +133,10 @@ export async function assignBibsIn(tx: Tx, registrationId: string) {
             orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }, { id: 'asc' }],
         })
         : [anchor];
-    const pending = rows.filter(r => !r.bibNumber && r.status !== 'CANCELLED');
+    // A team paying rider by rider: an unpaid rider gets their bib when they pay.
+    const split = !!entry?.splitStartedAt;
+    const numbered = (r: { status: string }) => r.status !== 'CANCELLED' && !(split && r.status === 'UNPAID');
+    const pending = rows.filter(r => !r.bibNumber && numbered(r));
     if (pending.length === 0) return rows;
 
     const type = entry?.type ?? anchor.type;
@@ -146,7 +150,7 @@ export async function assignBibsIn(tx: Tx, registrationId: string) {
         const base = existingBase ?? await nextBibInRange(tx, anchor.eventYear, anchor.category || 'Team', eventCircuitId, 'team', reserved);
         if (base) {
             rows.forEach((r, i) => {
-                if (!r.bibNumber && r.status !== 'CANCELLED') assigned.set(r.id, `${base}-${i + 1}`);
+                if (!r.bibNumber && numbered(r)) assigned.set(r.id, `${base}-${i + 1}`);
             });
         }
     } else {

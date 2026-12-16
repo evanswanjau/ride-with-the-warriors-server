@@ -49,15 +49,15 @@ describe.skipIf(!hasDb)('My riders', () => {
         const rider = list.body.riders[0];
         expect(rider).toMatchObject({ firstName: 'Kip', dob: '2017-04-02', tshirtSize: 'S', idNumberLocked: false, entries: [{ eventYear: 2026, category: 'Cubs', bibNumber: 'C101' }] });
 
-        const edited = await request.patch(`/api/v1/me/rider-profiles/${rider.id}`).set(auth).send({ tshirtSize: 'M', idNumber: 'b 123' });
+        const edited = await request.patch(`/api/v1/me/rider-profiles/${rider.id}`).set(auth).send({ tshirtSize: 'M', idNumber: 'b 123 4567' });
         expect(edited.status).toBe(200);
-        expect(edited.body.rider).toMatchObject({ tshirtSize: 'M', idNumber: 'B123', idNumberLocked: true });
+        expect(edited.body.rider).toMatchObject({ tshirtSize: 'M', idNumber: 'B1234567', idNumberLocked: true });
         expect((await prisma.registration.findUniqueOrThrow({ where: { id: kid } })).tshirtSize).toBe('S');
 
         // The ID number is locked once set.
-        const locked = await request.patch(`/api/v1/me/rider-profiles/${rider.id}`).set(auth).send({ idNumber: 'B999' });
+        const locked = await request.patch(`/api/v1/me/rider-profiles/${rider.id}`).set(auth).send({ idNumber: 'B9999999' });
         expect(locked.body.error.code).toBe('ID_LOCKED');
-        expect((await request.patch(`/api/v1/me/rider-profiles/${rider.id}`).set(auth).send({ idNumber: 'b123' })).status).toBe(200);
+        expect((await request.patch(`/api/v1/me/rider-profiles/${rider.id}`).set(auth).send({ idNumber: 'b1234567' })).status).toBe(200);
 
         const audit = await prisma.adminAuditLog.findFirst({ where: { action: 'account:edit-rider', entityId: rider.id } });
         expect(audit?.accountId).toBe(accountId);

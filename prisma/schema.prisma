@@ -40,6 +40,10 @@ model Registration {
   emergencyContactName String?
   tshirtSize           String?
   mpesaCode            String?
+  /// Team split payment: this rider's own pay link (hash of its token) and its place hold.
+  payLinkHash          String?   @unique
+  payLinkSentAt        DateTime?
+  placeHeldUntil       DateTime?
   isMilitary           Boolean            @default(false)
   rank                 String?
   service              String?
@@ -76,6 +80,7 @@ model Registration {
   @@index([phoneNumber])
   @@index([accountId])
   @@index([participantAccountId])
+  @@index([eventYear, placeHeldUntil])
   @@index([eventYear])
   @@index([registrationGroupId])
 }
@@ -132,6 +137,10 @@ model RegistrationGroup {
   // link replaces it (services/registrations/payLater.ts).
   payLinkHash          String?            @unique
   payLinkSentAt        DateTime?
+  /// Team entries: CAPTAIN (the captain pays for everyone) or EACH (each rider pays their share).
+  payMode              String    @default("CAPTAIN")
+  /// When the captain sent each rider their pay link; the team is fixed from then on.
+  splitStartedAt       DateTime?
   createdAt            DateTime           @default(now())
   updatedAt            DateTime           @updatedAt
   registrations        Registration[]
@@ -350,6 +359,8 @@ model Payment {
   cbsReference        String? // New: core banking system reference
   paymentDetails      Json? // New: store full callback payload
   bikeHireId          String? // Payment for a bike hire added after registration
+  /// Team split payment: pays registrationId's share only, not the whole entry.
+  riderShare          Boolean @default(false)
   // Phase 1: real links and typed copies, filled by a database trigger from the columns above
   // (registrationGroupId from registrationId's row, raffleTickets from raffleTicketIds).
   registrationGroupId String?

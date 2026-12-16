@@ -67,10 +67,15 @@ export const draftHeaderSchema = z.object({
     teamName: optionalText(100),
     hireBike: z.boolean().nullable().optional(),
     /**
-     * Team captain or family guardian: the entry claims to be military (free once an admin
-     * approves it; services/registrations/militaryReview.ts). false or null takes the claim back.
+     * Team captain or family guardian: the entry is military (free when declared). false or
+     * null takes it back.
      */
     isMilitary: z.boolean().nullable().optional(),
+    /**
+     * Team entries: CAPTAIN, the captain pays for everyone (the default), or EACH, each rider
+     * pays their own share (services/registrations/splitPayment.ts). null: CAPTAIN.
+     */
+    payMode: z.enum(['CAPTAIN', 'EACH']).nullable().optional(),
     /** Family entries: the guardian (the account holder). Children's emergency contact defaults to them. */
     guardian: z.object({ relationship: optionalText(60), phone }).strict().nullable().optional(),
 }).strict();
@@ -99,6 +104,9 @@ export const acceptInviteSchema = draftRiderSchema.required({
 
 /** POST /entries/:id/pay-link: where to send the pay-later link (the account's phone by default). */
 export const payLinkSchema = z.object({ phone, send: z.boolean().optional() }).strict();
+
+/** POST /entries/:id/share-links: a team paying rider by rider; riderId sends one rider's link only. */
+export const shareLinksSchema = z.object({ riderId: z.string().min(1).max(64).optional(), send: z.boolean().optional() }).strict();
 
 /** POST /entries/draft/copy: start from an earlier entry ("same team as last year"). */
 export const copyEntrySchema = z.object({ fromEntryId: z.string().min(1).max(64) }).strict();

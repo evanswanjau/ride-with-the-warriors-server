@@ -10,7 +10,7 @@
 import type { RegistrationGroup } from '../../generated/client/index.js';
 import { prisma } from '../../storage/prisma.js';
 import { paymentGateway } from '../paymentGateway.js';
-import { beginAttempt, recordAttempt } from '../payments.js';
+import { beginAttempt, recordAttempt, type PaymentTarget } from '../payments.js';
 import { eventForYear, type EventRow } from '../events.js';
 import { assertRoomWithHolds, holdPlaces, PlacesHeldError, releasePlaces, RiderCapReachedError } from '../riderCap.js';
 import { LOCKED_TX } from '../numbering.js';
@@ -22,7 +22,7 @@ import { DraftError, draftMissing, withDraftById } from './drafts.js';
 
 export type PaymentReply = { status: number; body: Record<string, unknown> };
 
-const refusal = (status: number, code: string, message: string, details?: Record<string, unknown>): PaymentReply =>
+export const refusal = (status: number, code: string, message: string, details?: Record<string, unknown>): PaymentReply =>
     ({ status, body: { error: { code, message, ...(details ? { details } : {}) } } });
 
 /** What a saved draft still needs; empty for an entry made by the old form (checked when it was made). */
@@ -34,11 +34,14 @@ export async function missingForPayment(entry: RegistrationGroup, event: EventRo
  * A saved draft is re-priced before it is paid or confirmed, so a price stored under older
  * rules is never trusted. Refused while a prompt is out.
  */
-async function freshDraft(entry: RegistrationGroup, event: EventRow): Promise<RegistrationGroup> {
+export async function freshDraft(entry: RegistrationGroup, event: EventRow): Promise<RegistrationGroup> {
     if (!entry.draftKey || entry.status !== 'UNPAID') return entry;
     await withDraftById(entry.id, event, async () => undefined);
     return prisma.registrationGroup.findUniqueOrThrow({ where: { id: entry.id } });
 }
+
+/** A team paying rider by rider is never paid as a whole. */
+export const SPLIT_PAYMENT = refusal(409, 'SPLIT_PAYMENT', 'Each rider of this team pays their own share. Send the riders their links, or pay for one rider at a time.');
 
 const incomplete = (missing: Missing[]) =>
     refusal(409, 'ENTRY_INCOMPLETE', missing[0]?.message ?? 'This entry is not complete yet.', { missing });
@@ -46,6 +49,8 @@ const incomplete = (missing: Missing[]) =>
 /** Sends the M-Pesa prompt for an UNPAID entry. `riderId` is the row the payment is recorded on. */
 export async function startEntryPayment(stored: RegistrationGroup, riderId: string, phoneNumber: string): Promise<PaymentReply> {
     if (stored.status !== 'UNPAID') return refusal(400, 'ALREADY_PAID', 'This registration is already paid.');
+    // Team split payment: each rider pays their share (services/registrations/splitPayment.ts).
+    if (stored.type === 'team' && stored.payMode === 'EACH') return SPLIT_PAYMENT;
     const event = await eventForYear(stored.eventYear);
     const alreadyPaid = refusal(400, 'ALREADY_PAID', 'This entry is paid. The confirmation is on its way.');
     let entry: RegistrationGroup;
@@ -71,11 +76,34 @@ export async function startEntryPayment(stored: RegistrationGroup, riderId: stri
         const riders = await prisma.registration.count({ where: { registrationGroupId: entry.id, status: { not: 'CANCELLED' } } });
         await prisma.$transaction(tx => holdPlaces(tx, event, entry.id, riders), LOCKED_TX);
     } catch (err) {
-        if (err instanceof RiderCapReachedError) return refusal(409, err.code, err.message);
-        if (err instanceof PlacesHeldError) return refusal(409, err.code, err.message, err.details);
+        const refused = capRefusal(err);
+        if (refused) return refused;
         throw err;
     }
-    const target = { purpose: 'REGISTRATION' as const, entryId: entry.id, registrationId: riderId };
+    return sendPrompt({ purpose: 'REGISTRATION', entryId: entry.id, registrationId: riderId }, amount, phoneNumber, {
+        release: () => releasePlaces(entry.id),
+        settleSimulated: receipt => settleEntryPaid(entry.id, { receipt }),
+    });
+}
+
+/** The rider cap's refusals as answers (409 RIDER_CAP_REACHED or PLACES_HELD); null for any other error. */
+export function capRefusal(err: unknown): PaymentReply | null {
+    if (err instanceof RiderCapReachedError) return refusal(409, err.code, err.message);
+    if (err instanceof PlacesHeldError) return refusal(409, err.code, err.message, err.details);
+    return null;
+}
+
+/**
+ * Sends the M-Pesa prompt for a registration payment whose places are held, and records it.
+ * `release` gives the places back when the gateway refuses; `settleSimulated` settles a
+ * simulated payment (PAYMENT_MODE=simulate).
+ */
+export async function sendPrompt(
+    target: Extract<PaymentTarget, { purpose: 'REGISTRATION' }>, amount: number, phoneNumber: string,
+    hooks: { release: () => Promise<void>; settleSimulated: (receipt: string) => Promise<unknown> },
+): Promise<PaymentReply> {
+    const riderId = target.registrationId;
+    const ledger = { purpose: 'REGISTRATION', registrationId: riderId, registrationGroupId: target.entryId, riderShare: !!target.riderShare, phone: phoneNumber, amount };
 
     // ── SIMULATION MODE ──────────────────────────────────────────────────────────
     if (process.env.PAYMENT_MODE === 'simulate') {
@@ -83,17 +111,15 @@ export async function startEntryPayment(stored: RegistrationGroup, riderId: stri
         await new Promise(r => setTimeout(r, 800));
         const simRef = `SIM-${Date.now()}`;
         try {
-            await prisma.payment.create({
-                data: { purpose: 'REGISTRATION', registrationId: riderId, registrationGroupId: entry.id, checkoutRequestId: simRef, phone: phoneNumber, amount, status: 'PAID', mpesaReceiptNumber: simRef },
-            });
-            await settleEntryPaid(entry.id, { receipt: simRef });
+            await prisma.payment.create({ data: { ...ledger, checkoutRequestId: simRef, status: 'PAID', mpesaReceiptNumber: simRef } });
+            await hooks.settleSimulated(simRef);
         } catch (dbErr) { console.error('[STK Push SIM] DB error:', dbErr); }
         return { status: 200, body: { success: true, transactionReference: simRef, message: 'Payment simulated successfully.' } };
     }
     // ─────────────────────────────────────────────────────────────────────────────
 
     if (await beginAttempt(target) === 'busy') {
-        // The prompt already out keeps the hold it took (holdPlaces only extended it).
+        // The prompt already out keeps the hold it took (the hold was only extended).
         return refusal(409, 'PAYMENT_IN_PROGRESS', 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.');
     }
 
@@ -111,19 +137,17 @@ export async function startEntryPayment(stored: RegistrationGroup, riderId: stri
             return { status: 200, body: { success: true, transactionReference: ref, message: result.message || 'M-Pesa prompt sent to your phone.' } };
         }
         console.error('[STK Push] Payment Failed Response:', result);
-        await releasePlaces(entry.id);
+        await hooks.release();
         // Record the failed attempt with no checkoutRequestId
         try {
-            await prisma.payment.create({
-                data: { purpose: 'REGISTRATION', registrationId: riderId, registrationGroupId: entry.id, phone: phoneNumber, amount, status: 'FAILED', failureReason: result.message || 'STK push rejected' },
-            });
+            await prisma.payment.create({ data: { ...ledger, status: 'FAILED', failureReason: result.message || 'STK push rejected' } });
         } catch (dbErr) {
             console.error('[STK Push] Failed to create failure Payment record:', dbErr);
         }
         return refusal(500, 'PAYMENT_FAILED', result.message || 'Failed to trigger M-Pesa prompt.');
     } catch (err) {
         console.error('[STK Push] Error:', err);
-        await releasePlaces(entry.id).catch(() => undefined);
+        await hooks.release().catch(() => undefined);
         return refusal(500, 'INTERNAL', (err as Error).message || 'Payment initiation failed');
     }
 }
@@ -149,8 +173,11 @@ export async function confirmFreeDraft(accountId: string, event: EventRow, entry
             await tx.registration.updateMany({ where: { registrationGroupId: entry.id }, data: { status: 'PAID' } });
         }, LOCKED_TX);
     } catch (err) {
-        if (err instanceof RiderCapReachedError) throw new DraftError(409, err.code, err.message);
-        if (err instanceof PlacesHeldError) throw new DraftError(409, err.code, err.message, err.details);
+        const refused = capRefusal(err);
+        if (refused) {
+            const e = refused.body.error as { code: string; message: string; details?: Record<string, unknown> };
+            throw new DraftError(409, e.code, e.message, e.details);
+        }
         throw err;
     }
     await sendRightAway(() => settleEntryPaid(entry.id, {}));

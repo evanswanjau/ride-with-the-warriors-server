@@ -34,17 +34,20 @@ export const RAFFLE_TICKET_PRICE = 1000;
 /**
  * Which item(s) a payment is for; used to find other attempts for the same item. A
  * registration payment pays its whole entry (entryId); registrationId is the rider row it was
- * started from (kept on the Payment for older reports).
+ * started from (kept on the Payment for older reports). `riderShare`: a team split payment that
+ * pays registrationId's share only (services/registrations/splitPayment.ts).
  */
 export type PaymentTarget =
-    | { purpose: 'REGISTRATION'; entryId: string; registrationId: string }
+    | { purpose: 'REGISTRATION'; entryId: string; registrationId: string; riderShare?: boolean }
     | { purpose: 'RAFFLE'; raffleTicketIds: string[] }
     | { purpose: 'DONATION'; donationId: string }
     | { purpose: 'BIKE_HIRE'; bikeHireId: string; registrationId: string };
 
 function attemptsWhere(target: PaymentTarget): Prisma.PaymentWhereInput {
     switch (target.purpose) {
-        case 'REGISTRATION': return { registrationGroupId: target.entryId, bikeHireId: null, donationId: null };
+        case 'REGISTRATION': return target.riderShare
+            ? { registrationId: target.registrationId, riderShare: true }
+            : { registrationGroupId: target.entryId, bikeHireId: null, donationId: null, riderShare: false };
         case 'RAFFLE': return { raffleTicketIds: { hasSome: target.raffleTicketIds } };
         case 'DONATION': return { donationId: target.donationId };
         case 'BIKE_HIRE': return { bikeHireId: target.bikeHireId };
@@ -74,6 +77,7 @@ export async function beginAttempt(target: PaymentTarget, now = new Date()): Pro
 async function clearFailure(target: PaymentTarget) {
     switch (target.purpose) {
         case 'REGISTRATION':
+            if (target.riderShare) return; // a rider's own attempt: the page reads its Payment
             await prisma.registrationGroup.updateMany({
                 where: { id: target.entryId, OR: [{ paymentFailed: true }, { paymentFailureReason: { not: null } }] },
                 data: { paymentFailed: false, paymentFailureReason: null },
@@ -107,6 +111,7 @@ export function recordAttempt(target: PaymentTarget, ref: string, amount: number
             status: 'PENDING',
             registrationId: 'registrationId' in target ? target.registrationId : null,
             registrationGroupId: target.purpose === 'REGISTRATION' ? target.entryId : null,
+            riderShare: target.purpose === 'REGISTRATION' && !!target.riderShare,
             raffleTicketIds: target.purpose === 'RAFFLE' ? target.raffleTicketIds : [],
             donationId: target.purpose === 'DONATION' ? target.donationId : null,
             bikeHireId: target.purpose === 'BIKE_HIRE' ? target.bikeHireId : null,
@@ -224,7 +229,7 @@ async function legacyPayment(ref: string): Promise<Payment | null> {
 /** Is this the newest attempt for its item? Only the newest may flag the item as failed. */
 async function isNewestAttempt(p: Payment, purpose: PaymentPurpose): Promise<boolean> {
     const target: PaymentTarget | null =
-        purpose === 'REGISTRATION' && p.registrationGroupId ? { purpose, entryId: p.registrationGroupId, registrationId: p.registrationId ?? '' }
+        purpose === 'REGISTRATION' && p.registrationGroupId ? { purpose, entryId: p.registrationGroupId, registrationId: p.registrationId ?? '', riderShare: p.riderShare }
             : purpose === 'RAFFLE' ? { purpose, raffleTicketIds: p.raffleTicketIds }
                 : purpose === 'DONATION' && p.donationId ? { purpose, donationId: p.donationId }
                     : purpose === 'BIKE_HIRE' && p.bikeHireId && p.registrationId ? { purpose, bikeHireId: p.bikeHireId, registrationId: p.registrationId }
@@ -353,16 +358,23 @@ const FINISH_WITHIN_MS = 48 * 3600_000;
  * The same effects as a repeated success callback, so it is safe to run every minute.
  */
 export async function finishPaidEntries(now = new Date()): Promise<number> {
-    const stuck = await prisma.payment.findMany({
-        where: {
-            status: 'PAID', registrationGroupId: { not: null }, registrationGroup: { status: 'UNPAID' },
-            createdAt: { gt: new Date(now.getTime() - FINISH_WITHIN_MS) },
-            // Leaves a callback that is settling right now alone.
-            updatedAt: { lt: new Date(now.getTime() - 60_000) },
-        },
+    const recent = {
+        status: 'PAID' as const,
+        createdAt: { gt: new Date(now.getTime() - FINISH_WITHIN_MS) },
+        // Leaves a callback that is settling right now alone.
+        updatedAt: { lt: new Date(now.getTime() - 60_000) },
+    };
+    const entries = await prisma.payment.findMany({
+        where: { ...recent, riderShare: false, registrationGroupId: { not: null }, registrationGroup: { status: 'UNPAID' } },
         orderBy: { createdAt: 'asc' },
         take: 20,
     });
+    // Team split payment: a rider's share PAID while the rider is still UNPAID.
+    const shares = await prisma.payment.findMany({ where: { ...recent, riderShare: true, registrationId: { not: null } }, orderBy: { createdAt: 'asc' } });
+    const unpaid = new Set((await prisma.registration.findMany({
+        where: { id: { in: shares.map(p => p.registrationId!) }, status: 'UNPAID' }, select: { id: true },
+    })).map(r => r.id));
+    const stuck = [...entries, ...shares.filter(p => unpaid.has(p.registrationId!)).slice(0, 20)];
     let finished = 0;
     for (const p of stuck) {
         try {
