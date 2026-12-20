@@ -43,15 +43,18 @@ type Options = {
   who?: (req: Request) => string | null;
   /** Count failures only. */
   failuresOnly?: boolean;
+  /** Do not count requests answered with this status. */
+  notCounted?: number;
 };
 
-function limiter({ windowMs, max, what, who = ipKey, failuresOnly = false }: Options) {
+function limiter({ windowMs, max, what, who = ipKey, failuresOnly = false, notCounted }: Options) {
   return rateLimit({
     windowMs,
     limit: max,
     standardHeaders: true,
     legacyHeaders: false,
     skipSuccessfulRequests: failuresOnly,
+    ...(notCounted && { skipFailedRequests: true, requestWasSuccessful: (_req, res) => res.statusCode !== notCounted }),
     keyGenerator: (req) => who(req) ?? '',
     skip: (req) => rateLimitsOff() || who(req) === null,
     message: (req: Request) => {
@@ -103,9 +106,13 @@ export const inviteLimiter = limiter({ windowMs: 15 * MINUTE, max: 30, what: 'To
 
 /** The pay-link page asks for the status every few seconds while a rider pays. */
 export const payPageLimiter = limiter({ windowMs: 15 * MINUTE, max: 3000, what: CONNECTION });
-/** M-Pesa prompts without a login (pay links, donations): 10 per 15 minutes per phone. */
+/**
+ * M-Pesa prompts without a login (pay links, donations): 10 per 15 minutes per phone. A request
+ * refused because a prompt is already out (409, services/payments.ts) is not counted: no prompt was
+ * sent. So a rider who sends a new prompt each time the 90 seconds are over never meets this limit.
+ */
 export const promptIpLimiter = limiter({ windowMs: 15 * MINUTE, max: 200, what: CONNECTION });
-export const promptLimiter = limiter({ windowMs: 15 * MINUTE, max: 10, what: 'Too many M-Pesa prompts for this phone', who: bodyContact('phoneNumber') });
+export const promptLimiter = limiter({ windowMs: 15 * MINUTE, max: 10, what: 'Too many M-Pesa prompts for this phone', who: bodyContact('phoneNumber'), notCounted: 409 });
 
 /** New donations: 20 per 15 minutes per email. */
 export const donationIpLimiter = limiter({ windowMs: 15 * MINUTE, max: 200, what: CONNECTION });

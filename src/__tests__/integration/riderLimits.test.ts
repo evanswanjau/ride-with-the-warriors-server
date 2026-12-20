@@ -14,6 +14,7 @@ import { prisma } from '../../storage/prisma.js';
 import { createSession } from '../../services/accountService.js';
 import { issueOtp, verifyOtp, MAX_SENDS_PER_ADDRESS, MAX_SENDS_PER_HOUR } from '../../services/otpService.js';
 import { processOutbox, registerDeliverer } from '../../services/outbox.js';
+import { beginAttempt } from '../../services/payments.js';
 import { smsService } from '../../services/smsService.js';
 
 const request = supertest(app);
@@ -117,6 +118,18 @@ describe.skipIf(!hasDb)('Limits per person', () => {
         for (let i = 0; i < 10; i++) expect((await pay(i % 2 ? '0711000999' : '+254 711 000 999')).status).toBe(404);
         expect((await pay('254711000999')).status).toBe(429);
         expect((await pay('0711000998')).status).toBe(404);
+    });
+
+    it('asking again while a prompt is out does not use up the phone\'s prompts', async () => {
+        const ip = from('203.0.113.81');
+        const phoneNumber = '0711000997';
+        const { body } = await request.post('/api/v1/donations').set(ip).send({ name: 'Lim It', email: 'limit@example.com', phone: phoneNumber, amount: 100 });
+        await beginAttempt({ purpose: 'DONATION', donationId: body.donationId }, 100, '254711000997');
+        for (let i = 0; i < 15; i++) {
+            const res = await request.post('/api/v1/donations/pay/stk-push').set(ip).set('X-Donation-Token', body.donationToken).send({ donationId: body.donationId, phoneNumber });
+            expect(res.status).toBe(409);
+            expect(res.body.error.details.retryAfterSeconds).toBeLessThanOrEqual(90);
+        }
     });
 });
 
