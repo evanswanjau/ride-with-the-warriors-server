@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { randomUUID } from 'crypto';
 import { prisma } from '../storage/prisma.js';
 import { paymentGateway } from '../services/paymentGateway.js';
-import { beginAttempt, recordAttempt } from '../services/payments.js';
+import { attemptRefused, attemptSent, beginAttempt } from '../services/payments.js';
 import { raffleRateLimiter } from '../middleware/rateLimit.js';
 import { assignTicketNumbers } from '../services/numbering.js';
 import { requireUser, UserRequest } from '../middleware/userAuth.js';
@@ -141,8 +141,12 @@ raffleRouter.post('/pay/stk-push', requireUser, async (req: UserRequest, res) =>
   // ─────────────────────────────────────────────────────────────────────────────
 
   const target = { purpose: 'RAFFLE' as const, raffleTicketIds: ticketIds as string[] };
-  if (await beginAttempt(target) === 'busy') {
-    return res.status(409).json({ error: { code: 'PAYMENT_IN_PROGRESS', message: 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.' } });
+  const attempt = await beginAttempt(target, totalAmount, phoneNumber);
+  if (attempt.state === 'busy') {
+    return res.status(409).json({ error: { code: 'PAYMENT_IN_PROGRESS', message: 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.', details: { retryAfterSeconds: attempt.retryAfterSeconds } } });
+  }
+  if (attempt.state === 'paid') {
+    return res.status(400).json({ error: { code: 'ALREADY_PAID', message: 'These tickets are paid. The confirmation is on its way.' } });
   }
 
   try {
@@ -155,7 +159,7 @@ raffleRouter.post('/pay/stk-push', requireUser, async (req: UserRequest, res) =>
 
     if (result.success && result.transactionReference) {
       const ref = result.transactionReference;
-      await recordAttempt(target, ref, totalAmount, phoneNumber);
+      await attemptSent(attempt.paymentId, ref);
       return res.json({
         success: true,
         transactionReference: ref,
@@ -163,12 +167,14 @@ raffleRouter.post('/pay/stk-push', requireUser, async (req: UserRequest, res) =>
       });
     } else {
       console.error('[Raffle STK Push] Failed:', result);
+      await attemptRefused(attempt.paymentId, result.message || 'STK push rejected');
       return res.status(500).json({
         error: { code: 'PAYMENT_FAILED', message: result.message || 'Failed to trigger M-Pesa prompt.' },
       });
     }
   } catch (err) {
     console.error('[Raffle STK Push] Error:', err);
+    await attemptRefused(attempt.paymentId, (err as Error).message || 'Payment initiation failed');
     return res.status(500).json({ error: { code: 'INTERNAL', message: (err as Error).message || 'Payment initiation failed' } });
   }
 });

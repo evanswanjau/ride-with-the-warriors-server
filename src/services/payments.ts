@@ -8,6 +8,7 @@
  *   attempt was already marked FAILED or EXPIRED). A failure only settles a PENDING one.
  *   Both use a conditional update, so a repeated or late callback changes nothing and
  *   confirmations go out exactly once.
+ * - The row is written before the gateway is asked, under a lock on the item (beginAttempt).
  * - Only one prompt per item may be in flight: a new prompt is refused while a PENDING
  *   attempt is younger than IN_FLIGHT_MS. Older PENDING attempts are marked EXPIRED
  *   when a new prompt starts (a late success still pays them).
@@ -55,22 +56,72 @@ function attemptsWhere(target: PaymentTarget): Prisma.PaymentWhereInput {
 }
 
 /**
- * Call before sending a prompt. Returns 'busy' when another prompt for this item is still
- * in flight; otherwise expires stale PENDING attempts and clears the item's failure flag.
+ * Holds the row(s) the payment is for until the transaction ends, so two requests for the same
+ * item are handled one after the other.
  */
-export async function beginAttempt(target: PaymentTarget, now = new Date()): Promise<'ok' | 'busy'> {
-    const where = attemptsWhere(target);
-    const recent = await prisma.payment.findFirst({
-        where: { ...where, status: 'PENDING', createdAt: { gt: new Date(now.getTime() - IN_FLIGHT_MS) } },
-    });
-    if (recent) return 'busy';
+async function lockItem(tx: Prisma.TransactionClient, target: PaymentTarget) {
+    switch (target.purpose) {
+        case 'REGISTRATION':
+            if (target.riderShare) await tx.$queryRaw`SELECT "id" FROM "Registration" WHERE "id" = ${target.registrationId} FOR UPDATE`;
+            else await tx.$queryRaw`SELECT "id" FROM "RegistrationGroup" WHERE "id" = ${target.entryId} FOR UPDATE`;
+            return;
+        case 'RAFFLE':
+            await tx.$queryRaw`SELECT "id" FROM "RaffleTicket" WHERE "id" = ANY(${target.raffleTicketIds}) ORDER BY "id" FOR UPDATE`;
+            return;
+        case 'DONATION':
+            await tx.$queryRaw`SELECT "id" FROM "Donation" WHERE "id" = ${target.donationId} FOR UPDATE`;
+            return;
+        case 'BIKE_HIRE':
+            await tx.$queryRaw`SELECT "id" FROM "BikeHire" WHERE "id" = ${target.bikeHireId} FOR UPDATE`;
+    }
+}
 
-    await prisma.payment.updateMany({
-        where: { ...where, status: 'PENDING' },
-        data: { status: 'EXPIRED', failureReason: 'Superseded by a new prompt' },
+export type Attempt =
+    | { state: 'ok'; paymentId: string }
+    /** Another prompt for this item is still in flight, for `retryAfterSeconds` more. */
+    | { state: 'busy'; retryAfterSeconds: number }
+    /** The item was paid while this request was on its way. */
+    | { state: 'paid' };
+
+/** Seconds until a prompt sent at `sentAt` no longer blocks a new one. */
+export const inFlightFor = (sentAt: Date, now = new Date()) => Math.max(1, Math.ceil((sentAt.getTime() + IN_FLIGHT_MS - now.getTime()) / 1000));
+
+/**
+ * Call before sending a prompt. Records the PENDING attempt first, under a lock on the item: the
+ * gateway takes seconds to answer, and a second request in that time must find this one and not
+ * ask for the money again. Follow with attemptSent or attemptRefused.
+ */
+export async function beginAttempt(target: PaymentTarget, amount: number, phone: string, now = new Date()): Promise<Attempt> {
+    const where = attemptsWhere(target);
+    const attempt = await prisma.$transaction(async (tx): Promise<Attempt> => {
+        await lockItem(tx, target);
+        if (await tx.payment.count({ where: { ...where, status: 'PAID' } })) return { state: 'paid' };
+        const recent = await tx.payment.findFirst({
+            where: { ...where, status: 'PENDING', createdAt: { gt: new Date(now.getTime() - IN_FLIGHT_MS) } },
+            orderBy: { createdAt: 'desc' },
+        });
+        if (recent) return { state: 'busy', retryAfterSeconds: inFlightFor(recent.createdAt, now) };
+        await tx.payment.updateMany({
+            where: { ...where, status: 'PENDING' },
+            data: { status: 'EXPIRED', failureReason: 'Superseded by a new prompt' },
+        });
+        return { state: 'ok', paymentId: (await recordAttempt(target, null, amount, phone, tx)).id };
     });
-    await clearFailure(target);
-    return 'ok';
+    if (attempt.state === 'ok') await clearFailure(target);
+    return attempt;
+}
+
+/** The gateway accepted the prompt: its reference is what the callback is matched on. */
+export async function attemptSent(paymentId: string, ref: string): Promise<void> {
+    await prisma.payment.update({ where: { id: paymentId }, data: { checkoutRequestId: ref } });
+}
+
+/** The gateway refused the prompt (or could not be asked), so a new one may be sent at once. */
+export async function attemptRefused(paymentId: string, reason: string): Promise<void> {
+    await prisma.payment.updateMany({
+        where: { id: paymentId, status: 'PENDING', checkoutRequestId: null },
+        data: { status: 'FAILED', failureReason: reason.slice(0, 500) },
+    }).catch(err => console.error('[Payments] Could not mark the attempt failed:', err));
 }
 
 /** A new prompt is on its way: the payment page must not show the previous failure. */
@@ -100,9 +151,9 @@ async function clearFailure(target: PaymentTarget) {
     }
 }
 
-/** Records the PENDING ledger row for a prompt the gateway accepted. */
-export function recordAttempt(target: PaymentTarget, ref: string, amount: number, phone: string) {
-    return prisma.payment.create({
+/** The PENDING ledger row for a prompt; `ref` is null until the gateway has accepted it. */
+export function recordAttempt(target: PaymentTarget, ref: string | null, amount: number, phone: string, client: Pick<Prisma.TransactionClient, 'payment'> = prisma) {
+    return client.payment.create({
         data: {
             purpose: target.purpose,
             checkoutRequestId: ref,

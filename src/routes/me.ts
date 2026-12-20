@@ -11,7 +11,7 @@ import { publicAccount } from '../services/accountService.js';
 import { buildQuote, type PricingResult } from '../services/pricing.js';
 import { requireUser, UserRequest } from '../middleware/userAuth.js';
 import { paymentGateway } from '../services/paymentGateway.js';
-import { beginAttempt, recordAttempt } from '../services/payments.js';
+import { attemptRefused, attemptSent, beginAttempt } from '../services/payments.js';
 import { BIKES_SOLD_OUT, bikesLeft, eventForYear } from '../services/events.js';
 import { syncRiderModel } from '../services/backfills/riderModel.js';
 import { amountDue, entryCodeOf, getRider, OLD_RIDER_COLUMNS, PAID_STATUSES } from '../services/registrations/entries.js';
@@ -101,7 +101,8 @@ meRouter.get('/history', async (req: UserRequest, res, next) => {
                     splitStartedAt: group?.splitStartedAt ?? null,
                     // Payment is made against the primary row.
                     paymentRegistrationId: primary.id,
-                    totalAmount: group?.totalAmount ?? rows.reduce((sum, r) => sum + (r.amountKes ?? 0), 0),
+                    // What is charged: with the hire bike booked before paying.
+                    totalAmount: group ? amountDue(group) : rows.reduce((sum, r) => sum + (r.amountKes ?? 0), 0),
                     createdAt: primary.createdAt,
                     riders: rows.map(riderView),
                 };
@@ -218,15 +219,23 @@ meRouter.post('/bike-hire/:id/pay', async (req: UserRequest, res, next) => {
         }
 
         const target = { purpose: 'BIKE_HIRE' as const, bikeHireId: bikeHire.id, registrationId: bikeHire.registrationId };
-        if (await beginAttempt(target) === 'busy') {
-            return res.status(409).json({ error: { code: 'PAYMENT_IN_PROGRESS', message: 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.' } });
+        const attempt = await beginAttempt(target, bikeHire.amount, phoneNumber);
+        if (attempt.state === 'busy') {
+            return res.status(409).json({ error: { code: 'PAYMENT_IN_PROGRESS', message: 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.', details: { retryAfterSeconds: attempt.retryAfterSeconds } } });
         }
-        const result = await paymentGateway.initiateStkPush({ registrationId: bikeHire.registrationId, amount: bikeHire.amount, phoneNumber });
+        if (attempt.state === 'paid') {
+            return res.status(400).json({ error: { code: 'ALREADY_PAID', message: 'This bike hire is already paid.' } });
+        }
+        const result = await paymentGateway.initiateStkPush({ registrationId: bikeHire.registrationId, amount: bikeHire.amount, phoneNumber }).catch(async (err) => {
+            await attemptRefused(attempt.paymentId, (err as Error).message || 'Payment initiation failed');
+            throw err;
+        });
         if (!result.success || !result.transactionReference) {
+            await attemptRefused(attempt.paymentId, result.message || 'STK push rejected');
             return res.status(502).json({ error: { code: 'PAYMENT_FAILED', message: result.message || 'Failed to trigger M-Pesa prompt.' } });
         }
+        await attemptSent(attempt.paymentId, result.transactionReference);
         await prisma.bikeHire.update({ where: { id: bikeHire.id }, data: { checkoutRequestId: result.transactionReference } });
-        await recordAttempt(target, result.transactionReference, bikeHire.amount, phoneNumber);
         res.json({ success: true, transactionReference: result.transactionReference, message: result.message });
     } catch (err) {
         next(err);

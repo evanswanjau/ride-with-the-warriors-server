@@ -10,7 +10,7 @@
 import type { RegistrationGroup } from '../../generated/client/index.js';
 import { prisma } from '../../storage/prisma.js';
 import { paymentGateway } from '../paymentGateway.js';
-import { beginAttempt, recordAttempt, type PaymentTarget } from '../payments.js';
+import { attemptRefused, attemptSent, beginAttempt, IN_FLIGHT_MS, type PaymentTarget } from '../payments.js';
 import { eventForYear, type EventRow } from '../events.js';
 import { assertRoomWithHolds, holdPlaces, PlacesHeldError, releasePlaces, RiderCapReachedError } from '../riderCap.js';
 import { LOCKED_TX } from '../numbering.js';
@@ -32,11 +32,12 @@ export async function missingForPayment(entry: RegistrationGroup, event: EventRo
 
 /**
  * A saved draft is re-priced before it is paid or confirmed, so a price stored under older
- * rules is never trusted. Refused while a prompt is out.
+ * rules is never trusted. Refused while a prompt is out: for `promptMs`, as long as a change to
+ * the entry would be unless a new prompt is what is asked for (startEntryPayment).
  */
-export async function freshDraft(entry: RegistrationGroup, event: EventRow): Promise<RegistrationGroup> {
+export async function freshDraft(entry: RegistrationGroup, event: EventRow, promptMs?: number): Promise<RegistrationGroup> {
     if (!entry.draftKey || entry.status !== 'UNPAID') return entry;
-    await withDraftById(entry.id, event, async () => undefined);
+    await withDraftById(entry.id, event, async () => undefined, promptMs);
     return prisma.registrationGroup.findUniqueOrThrow({ where: { id: entry.id } });
 }
 
@@ -55,13 +56,14 @@ export async function startEntryPayment(stored: RegistrationGroup, riderId: stri
     const alreadyPaid = refusal(400, 'ALREADY_PAID', 'This entry is paid. The confirmation is on its way.');
     let entry: RegistrationGroup;
     try {
-        entry = await freshDraft(stored, event);
+        // An unanswered prompt blocks a new one only while it can still be on the phone.
+        entry = await freshDraft(stored, event, IN_FLIGHT_MS);
     } catch (err) {
         if (!(err instanceof DraftError)) throw err;
         // Paid while this tap was on its way (the paid entry is no longer a draft).
         const now = await prisma.registrationGroup.findUnique({ where: { id: stored.id }, select: { status: true } });
         if (now && now.status !== 'UNPAID') return alreadyPaid;
-        return refusal(err.status, err.code, err.message);
+        return refusal(err.status, err.code, err.message, err.details);
     }
     // A payment that went through while its entry is still being settled: a second "Pay" in
     // that moment must not ask for the money again.
@@ -118,10 +120,12 @@ export async function sendPrompt(
     }
     // ─────────────────────────────────────────────────────────────────────────────
 
-    if (await beginAttempt(target) === 'busy') {
+    const attempt = await beginAttempt(target, amount, phoneNumber);
+    if (attempt.state === 'busy') {
         // The prompt already out keeps the hold it took (the hold was only extended).
-        return refusal(409, 'PAYMENT_IN_PROGRESS', 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.');
+        return refusal(409, 'PAYMENT_IN_PROGRESS', 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.', { retryAfterSeconds: attempt.retryAfterSeconds });
     }
+    if (attempt.state === 'paid') return refusal(400, 'ALREADY_PAID', 'This entry is paid. The confirmation is on its way.');
 
     try {
         const result = await paymentGateway.initiateStkPush({
@@ -133,20 +137,16 @@ export async function sendPrompt(
 
         if (result.success && result.transactionReference) {
             const ref = result.transactionReference;
-            await recordAttempt(target, ref, amount, phoneNumber);
+            await attemptSent(attempt.paymentId, ref);
             return { status: 200, body: { success: true, transactionReference: ref, message: result.message || 'M-Pesa prompt sent to your phone.' } };
         }
         console.error('[STK Push] Payment Failed Response:', result);
+        await attemptRefused(attempt.paymentId, result.message || 'STK push rejected');
         await hooks.release();
-        // Record the failed attempt with no checkoutRequestId
-        try {
-            await prisma.payment.create({ data: { ...ledger, status: 'FAILED', failureReason: result.message || 'STK push rejected' } });
-        } catch (dbErr) {
-            console.error('[STK Push] Failed to create failure Payment record:', dbErr);
-        }
         return refusal(500, 'PAYMENT_FAILED', result.message || 'Failed to trigger M-Pesa prompt.');
     } catch (err) {
         console.error('[STK Push] Error:', err);
+        await attemptRefused(attempt.paymentId, (err as Error).message || 'Payment initiation failed');
         await hooks.release().catch(() => undefined);
         return refusal(500, 'INTERNAL', (err as Error).message || 'Payment initiation failed');
     }
