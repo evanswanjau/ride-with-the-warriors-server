@@ -6,14 +6,14 @@
  */
 import { Router } from 'express';
 import { optionalUser, requireUser, type UserRequest } from '../middleware/userAuth.js';
-import { quoteLimiter } from '../middleware/rateLimit.js';
+import { inviteIpLimiter, inviteLimiter } from '../middleware/rateLimit.js';
 import { currentEvent, registrationOpen } from '../services/events.js';
 import { acceptInvite, openInvite } from '../services/registrations/teamInvites.js';
 import { acceptInviteSchema } from '../validation/draftSchemas.js';
 import { fail } from './entries.js';
 
 export const invitesRouter = Router();
-invitesRouter.use(quoteLimiter);
+invitesRouter.use(inviteIpLimiter);
 
 invitesRouter.get('/:token', optionalUser, async (req, res, next) => {
     try {
@@ -25,7 +25,7 @@ invitesRouter.get('/:token', optionalUser, async (req, res, next) => {
     }
 });
 
-invitesRouter.post('/:token/accept', requireUser, async (req: UserRequest, res, next) => {
+invitesRouter.post('/:token/accept', requireUser, inviteLimiter, async (req: UserRequest, res, next) => {
     try {
         if (!registrationOpen(await currentEvent())) return res.status(403).json({ error: { code: 'REGISTRATION_CLOSED', message: 'Registration is closed.' } });
         const details = acceptInviteSchema.parse(req.body ?? {});

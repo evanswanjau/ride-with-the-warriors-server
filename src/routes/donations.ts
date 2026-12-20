@@ -5,7 +5,7 @@ import { optionalUser, UserRequest } from '../middleware/userAuth.js';
 import { attemptRefused, attemptSent, beginAttempt } from '../services/payments.js';
 import { ownerToken, checkOwnerToken } from '../utils/ownerToken.js';
 import { currentEvent } from '../services/events.js';
-import { donationLimiter } from '../middleware/rateLimit.js';
+import { donationIpLimiter, donationLimiter, promptIpLimiter, promptLimiter } from '../middleware/rateLimit.js';
 
 const MIN_DONATION = 10;
 const MAX_DONATION = 1_000_000;
@@ -27,7 +27,7 @@ function mayUseDonation(req: UserRequest, donation: { id: string; accountId: str
 // Create a PENDING donation record
 // Logging in is optional for donations; when logged in, the donation is
 // linked to the account and missing contact details come from it.
-donationsRouter.post('/', donationLimiter, optionalUser, async (req: UserRequest, res) => {
+donationsRouter.post('/', donationIpLimiter, donationLimiter, optionalUser, async (req: UserRequest, res) => {
     try {
         const account = req.account;
         const {
@@ -68,7 +68,7 @@ donationsRouter.post('/', donationLimiter, optionalUser, async (req: UserRequest
 });
 
 // Initiate STK Push
-donationsRouter.post('/pay/stk-push', donationLimiter, optionalUser, async (req: UserRequest, res) => {
+donationsRouter.post('/pay/stk-push', promptIpLimiter, promptLimiter, optionalUser, async (req: UserRequest, res) => {
     const { donationId, phoneNumber } = req.body;
 
     if (!donationId || !phoneNumber) {
