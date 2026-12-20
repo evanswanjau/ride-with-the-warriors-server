@@ -56,23 +56,16 @@ function attemptsWhere(target: PaymentTarget): Prisma.PaymentWhereInput {
 }
 
 /**
- * Holds the row(s) the payment is for until the transaction ends, so two requests for the same
- * item are handled one after the other.
+ * Holds the item(s) the payment is for until the transaction ends, so two requests for the same
+ * item are handled one after the other. Named locks, taken one by one in a fixed order, and not
+ * row locks: those deadlock with the updates that settle or clear several tickets at once.
  */
 async function lockItem(tx: Prisma.TransactionClient, target: PaymentTarget) {
-    switch (target.purpose) {
-        case 'REGISTRATION':
-            if (target.riderShare) await tx.$queryRaw`SELECT "id" FROM "Registration" WHERE "id" = ${target.registrationId} FOR UPDATE`;
-            else await tx.$queryRaw`SELECT "id" FROM "RegistrationGroup" WHERE "id" = ${target.entryId} FOR UPDATE`;
-            return;
-        case 'RAFFLE':
-            await tx.$queryRaw`SELECT "id" FROM "RaffleTicket" WHERE "id" = ANY(${target.raffleTicketIds}) ORDER BY "id" FOR UPDATE`;
-            return;
-        case 'DONATION':
-            await tx.$queryRaw`SELECT "id" FROM "Donation" WHERE "id" = ${target.donationId} FOR UPDATE`;
-            return;
-        case 'BIKE_HIRE':
-            await tx.$queryRaw`SELECT "id" FROM "BikeHire" WHERE "id" = ${target.bikeHireId} FOR UPDATE`;
+    const items = target.purpose === 'REGISTRATION' ? [target.riderShare ? target.registrationId : target.entryId]
+        : target.purpose === 'RAFFLE' ? [...new Set(target.raffleTicketIds)].sort()
+        : [target.purpose === 'DONATION' ? target.donationId : target.bikeHireId];
+    for (const id of items) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`payment:${id}`}, 0))`;
     }
 }
 
