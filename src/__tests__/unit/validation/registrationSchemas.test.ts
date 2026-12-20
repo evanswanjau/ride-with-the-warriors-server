@@ -74,6 +74,14 @@ describe('Registration Validation Schemas', () => {
                 expect(result.success).toBe(false);
             });
 
+            it('accepts a passport number, stored without spaces in upper case', () => {
+                for (const [given, stored] of [['ak1234567', 'AK1234567'], ['A 1234 567', 'A1234567'], ['123456789012', '123456789012'], ['C00123', 'C00123']]) {
+                    const result = riderDetailsSchema.safeParse({ ...validIndividualRider, idNumber: given });
+                    expect(result.success).toBe(true);
+                    expect(result.data?.idNumber).toBe(stored);
+                }
+            });
+
             it('should accept valid 8-digit ID', () => {
                 const valid = { ...validIndividualRider, idNumber: '12345678' };
                 const result = riderDetailsSchema.safeParse(valid);
@@ -173,13 +181,14 @@ describe('Registration Validation Schemas', () => {
             expect(result.success).toBe(true);
         });
 
-        it('should reject family with no children', () => {
+        // A participating parent may register without children (commit 20959a1).
+        it('should allow a family registration with no children', () => {
             const noChildren = {
                 ...validFamilyDetails,
                 riders: { cubs: [], champs: [], tigers: [] },
             };
             const result = familyDetailsSchema.safeParse(noChildren);
-            expect(result.success).toBe(false);
+            expect(result.success).toBe(true);
         });
 
         it('should reject cub with age outside 4-8 range', () => {
@@ -238,20 +247,12 @@ describe('Registration Validation Schemas', () => {
             expect(result.success).toBe(true);
         });
 
-        it('should reject invalid circuit ID', () => {
+        // Which circuits exist and which entry types each takes is in the database
+        // (EventCircuit; see multiYear.test.ts). The schema only needs a slug.
+        it('should reject an empty circuit ID', () => {
             const request = {
-                circuitId: 'invalid',
+                circuitId: ' ',
                 type: 'individual',
-                payload: {},
-            };
-            const result = quoteRequestSchema.safeParse(request);
-            expect(result.success).toBe(false);
-        });
-
-        it('should reject team type for family circuit', () => {
-            const request = {
-                circuitId: 'family',
-                type: 'team',
                 payload: {},
             };
             const result = quoteRequestSchema.safeParse(request);
