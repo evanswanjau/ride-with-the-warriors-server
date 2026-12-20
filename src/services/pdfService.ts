@@ -68,7 +68,7 @@ export function generateRaffleTicketPdf(tickets: RaffleTicketForPdf[], ride: Tic
             const x = PAGE_MARGIN + col * TICKET_W;
             const y = PAGE_MARGIN + row * TICKET_H;
 
-            renderTicket(doc, ticket, x, y, TICKET_W);
+            renderTicket(doc, ticket, ride, x, y, TICKET_W);
         });
 
         doc.end();
@@ -79,6 +79,7 @@ export function generateRaffleTicketPdf(tickets: RaffleTicketForPdf[], ride: Tic
 function renderTicket(
     doc: PDFKit.PDFDocument,
     ticket: RaffleTicketForPdf,
+    ride: TicketRide,
     x: number,
     y: number,
     w: number,
