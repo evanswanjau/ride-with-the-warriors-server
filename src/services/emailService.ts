@@ -277,12 +277,13 @@ export async function sendConfirmationEmail(registration: RegistrationData): Pro
 
 /**
  * Sends a plain operational/alert email (infra notifications, not customer-facing).
- * Used by the DTB tunnel watchdog and other internal monitors.
+ * Used by the DTB tunnel watchdog and other internal monitors. The same `dedupeKey` is sent once.
  */
 export async function sendAlertEmail(
   to: string,
   subject: string,
-  message: string
+  message: string,
+  dedupeKey?: string,
 ): Promise<boolean> {
   if (!to) {
     console.error('[Email] sendAlertEmail: no recipient provided');
@@ -294,7 +295,7 @@ export async function sendAlertEmail(
       subject,
       text: message,
       html: `<pre style="font-family: ui-monospace, monospace; font-size: 14px; line-height: 1.5; white-space: pre-wrap;">${message}</pre>`,
-    }, { template: 'email:alert' });
+    }, { template: 'email:alert', dedupeKey });
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'Unknown error';
     console.error(`[Email] Could not queue alert to ${to}:`, msg);

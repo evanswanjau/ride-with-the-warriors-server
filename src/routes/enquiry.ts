@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { sendEnquiryEmails } from '../services/emailService.js';
-import { enquiryLimiter } from '../middleware/rateLimit.js';
+import { enquiryIpLimiter, enquiryLimiter } from '../middleware/rateLimit.js';
 import { verifyTurnstile } from '../services/turnstile.js';
 
 export const enquiryRouter = Router();
@@ -15,7 +15,7 @@ const enquirySchema = z.object({
     message: z.string().trim().min(10, 'Message must be at least 10 characters').max(5000),
 });
 
-enquiryRouter.post('/', enquiryLimiter, async (req, res, next) => {
+enquiryRouter.post('/', enquiryIpLimiter, enquiryLimiter, async (req, res, next) => {
     try {
         if (!(await verifyTurnstile(req.body?.turnstileToken, req.ip))) {
             return res.status(400).json({ error: { code: 'CAPTCHA_FAILED', message: 'Please complete the security check and try again.' } });
