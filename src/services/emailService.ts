@@ -5,7 +5,7 @@ import { messagingDisabled, logSuppressed, applyEmailAllowlist } from '../utils/
 import { prisma } from '../storage/prisma.js';
 import { generateRaffleTicketPdf } from './pdfService.js';
 import { enqueue, sendNow, registerDeliverer, setOutboxHooks, serializeMail, deserializeMail, type EmailPayload, type MailInput } from './outbox.js';
-import { EMAIL_FROM, SUPPORT_EMAIL, C, EmailType, RegistrationData, RaffleTicketData, EnquiryData, renderIdBlock, getEmailTemplate, formatBulkEmailBody } from './emailLayout.js';
+import { EMAIL_FROM, SUPPORT_EMAIL, C, EmailType, RegistrationData, RaffleTicketData, EnquiryData, renderIdBlock, getEmailTemplate, formatBulkEmailBody, loadRide } from './emailLayout.js';
 import { getConfirmationEmail, getPaymentReminderEmail, getEventReminderEmail, getRaffleConfirmationEmail, RafflePaymentReminderData, getRafflePaymentReminderEmail, getEnquiryAdminEmail, getEnquiryAckEmail } from './emailTemplates.js';
 
 
@@ -111,6 +111,7 @@ export async function sendRaffleEmail(
     return false;
   }
  
+  await loadRide();
   let emailContent: { subject: string; html: string };
  
   switch (type) {
@@ -161,9 +162,10 @@ export async function sendRaffleConfirmationEmail(
 }
 
 async function renderRaffleConfirmation(ticket: RaffleTicketData) {
+  const ride = await loadRide();
   const { subject, html } = getRaffleConfirmationEmail(ticket);
   // One PDF with every ticket in this purchase
-  const pdfBuffer = await generateRaffleTicketPdf(ticket.ids.map(id => ({ id, firstName: ticket.firstName, lastName: ticket.lastName })));
+  const pdfBuffer = await generateRaffleTicketPdf(ticket.ids.map(id => ({ id, firstName: ticket.firstName, lastName: ticket.lastName })), ride);
   return {
     from: EMAIL_FROM,
     to: ticket.email,
@@ -177,6 +179,7 @@ async function renderRaffleConfirmation(ticket: RaffleTicketData) {
 
 export async function sendEnquiryEmails(data: EnquiryData): Promise<{ success: boolean; error?: string }> {
   try {
+    await loadRide();
     const adminEmail = getEnquiryAdminEmail(data);
     await queueMail(
       { to: SUPPORT_EMAIL, replyTo: data.email, subject: adminEmail.subject, html: adminEmail.html },
@@ -232,6 +235,7 @@ export async function sendEmail(
     return false;
   }
 
+  await loadRide();
   let emailContent: { subject: string; html: string };
 
   switch (type) {
@@ -304,6 +308,7 @@ export async function sendAlertEmail(
 
 /** One-time login code. The code itself is never logged. */
 export async function sendOtpEmail(to: string, code: string): Promise<boolean> {
+  await loadRide();
   const content = `
     <h2 style="margin: 0 0 14px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
       font-size: 26px; font-weight: 700; color: ${C.textMain};">Your login code</h2>
@@ -341,6 +346,7 @@ export async function sendOtpEmail(to: string, code: string): Promise<boolean> {
  * `newContact` must already be masked.
  */
 export async function sendContactChangedEmail(to: string, kind: 'email' | 'phone', newContact: string): Promise<boolean> {
+  await loadRide();
   const what = kind === 'email' ? 'email address' : 'phone number';
   const content = `
     <h2 style="margin: 0 0 14px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;

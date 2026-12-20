@@ -3,17 +3,41 @@
  * template (services/emailService.ts sends them).
  */
 import { calculateAge } from './pricing.js';
+import { currentEvent } from './events.js';
 import { websiteUrl } from '../utils/siteUrl.js';
 
 // --- CONFIGURATION & CONSTANTS ---
 
-export const EVENT_NAME = process.env.EVENT_NAME || 'Ride With The Warriors 2026';
-export const EVENT_DATE = process.env.EVENT_DATE || '2026-07-05';
 const EVENT_TIME = process.env.EVENT_TIME || '06:00 AM';
-const EVENT_LOCATION = process.env.EVENT_LOCATION || 'Nairobi, Kenya';
 export const EMAIL_FROM = process.env.EMAIL_FROM || 'Ride With The Warriors <noreply@ride.airbornefraternity.org>';
 export const SUPPORT_EMAIL = process.env.SUPPORT_EMAIL || 'ridesupport@airbornefraternity.org';
 export const WEBSITE_URL = websiteUrl();
+
+/** The ride every email is about: the current event, from its database row (loadRide). */
+export const ride: { year: number; name: string; date: Date | null; location: string } = {
+  year: new Date().getFullYear(),
+  name: 'Ride With The Warriors',
+  date: null,
+  location: 'Nairobi, Kenya',
+};
+
+/** Reads the current event into `ride`. Call before building an email; a failed read keeps the last one. */
+export async function loadRide(): Promise<typeof ride> {
+  try {
+    const event = await currentEvent();
+    Object.assign(ride, { year: event.year, name: event.name, date: event.date, location: event.location || 'Nairobi, Kenya' });
+  } catch (err) {
+    console.error('[Email] Could not read the current event:', err instanceof Error ? err.message : err);
+  }
+  return ride;
+}
+
+/** 2026 was the 2nd edition: 2027 → "3rd Edition". */
+function edition(): string {
+  const n = ride.year - 2024;
+  const end = n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th';
+  return `${n}${end} Edition`;
+}
 
 export const C = {
   bg: '#f5f2eb',
@@ -57,6 +81,8 @@ export interface RegistrationData {
   tshirtSize?: string | null;
   emergencyContactName?: string | null;
   emergencyPhone?: string | null;
+  /** A family entry: everyone on it, with their bibs. */
+  family?: { name: string; bibNumber: string | null }[];
 }
 
 export interface RaffleTicketData {
@@ -86,8 +112,8 @@ export function getNumericId(id: string): string {
 }
 
 function getFormattedEventDate(): string {
-  const date = new Date(EVENT_DATE);
-  return date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  // The ride day is stored as a date (UTC midnight).
+  return ride.date ? ride.date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }) : 'Date to be announced';
 }
 
 export function getEventTime(data: RegistrationData): { callToRiders: string; flagOff: string } {
@@ -143,16 +169,16 @@ export function renderIdBlock(label: string, value: string, sub?: string, danger
 }
 
 export function renderDetailsTable(data: RegistrationData): string {
-  const ageValue = data.dob ? calculateAge(data.dob) : '—';
+  const ageValue = data.dob ? calculateAge(data.dob, ride.date) : '—';
 
   const items = [
     { label: 'Name', value: `${data.firstName} ${data.lastName}` },
     { label: 'Gender', value: data.gender || '—' },
     { label: 'Circuit', value: data.circuitId.toUpperCase() },
     { label: 'Category', value: data.category || 'Individual' },
-    { label: 'Age', value: ageValue !== null ? ageValue.toString() : '—' },
+    { label: 'Age on ride day', value: ageValue !== null ? ageValue.toString() : '—' },
     { label: 'ID Number', value: data.idNumber || '—' },
-    { label: 'Team', value: data.teamName || 'Individual' },
+    { label: 'Team', value: data.teamName || (data.family ? 'Family' : 'Individual') },
     { label: 'Kit Size', value: data.tshirtSize || '—' },
     { label: 'Emergency', value: data.emergencyContactName || '—' },
     { label: 'Tel', value: data.emergencyPhone || '—' },
@@ -203,7 +229,7 @@ export function renderEventMeta(data: RegistrationData): string {
         <td width="50%" style="padding: 16px 18px;">
           <p style="margin: 0 0 4px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
             font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">Location</p>
-          <p style="margin: 0; font-size: 17px; font-weight: 700; color: ${C.textMain};">${EVENT_LOCATION}</p>
+          <p style="margin: 0; font-size: 17px; font-weight: 700; color: ${C.textMain};">${escapeHtml(ride.location)}</p>
         </td>
       </tr>
     </table>`;
@@ -226,7 +252,7 @@ export function renderEventMeta(data: RegistrationData): string {
         <td width="33%" style="padding: 16px 18px;">
           <p style="margin: 0 0 4px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
             font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">Location</p>
-          <p style="margin: 0; font-size: 17px; font-weight: 700; color: ${C.textMain};">${EVENT_LOCATION}</p>
+          <p style="margin: 0; font-size: 17px; font-weight: 700; color: ${C.textMain};">${escapeHtml(ride.location)}</p>
         </td>
       </tr>
     </table>`;
@@ -255,6 +281,21 @@ export function renderChecklist(items: string[]): string {
     </table>`;
 }
 
+/** The bib of everyone on a family entry: the children have no email of their own. */
+export function renderFamilyBibs(family: NonNullable<RegistrationData['family']>): string {
+  const rows = family.map(r => `
+      <tr>
+        <td style="padding: 11px 14px; border-bottom: 1px solid ${C.borderLight}; font-size: 14px; font-weight: 600; color: ${C.textMain};">${escapeHtml(r.name)}</td>
+        <td align="right" style="padding: 11px 14px; border-bottom: 1px solid ${C.borderLight}; font-family: 'Courier New', monospace; font-size: 18px; font-weight: 700; color: ${C.primary};">${r.bibNumber ?? '—'}</td>
+      </tr>`).join('');
+  return `
+    <p style="margin: 20px 0 8px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
+      font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">Your family's bib numbers</p>
+    <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="margin: 0 0 24px; border: 1px solid ${C.border};">
+      ${rows}
+    </table>`;
+}
+
 function renderFooter(): string {
   return `
     <tr>
@@ -264,7 +305,7 @@ function renderFooter(): string {
             <td>
               <p style="margin: 0 0 10px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
                 font-size: 12px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; color: #ffffff;">
-                ${EVENT_NAME}
+                ${ride.name}
               </p>
               <table role="presentation" border="0" cellpadding="0" cellspacing="0">
                 <tr>
@@ -284,7 +325,7 @@ function renderFooter(): string {
               </table>
             </td>
             <td align="right" valign="top">
-              <p style="margin: 0; font-size: 11px; color: rgba(255,255,255,0.3);">&copy; 2026 Airborne Fraternity</p>
+              <p style="margin: 0; font-size: 11px; color: rgba(255,255,255,0.3);">&copy; ${ride.year} Airborne Fraternity</p>
             </td>
           </tr>
         </table>
@@ -333,15 +374,15 @@ export function getEmailTemplate(content: string, title: string, preheaderText =
             <td style="background: ${C.header}; border-bottom: 3px solid ${C.primary}; padding: 32px 34px 26px;">
               <p style="margin: 0 0 5px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
                 font-size: 10px; font-weight: 700; letter-spacing: 0.28em; text-transform: uppercase; color: ${C.primaryLight};">
-                KDF Airborne Fraternity &mdash; 2nd Edition
+                KDF Airborne Fraternity &mdash; ${edition()}
               </p>
               <p style="margin: 0 0 6px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
                 font-size: 26px; font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase;
                 color: #ffffff; line-height: 1;">
-                ${EVENT_NAME}
+                ${ride.name}
               </p>
               <p style="margin: 0; font-size: 13px; color: rgba(255,255,255,0.4);">
-                ${getFormattedEventDate()} &bull; ${EVENT_LOCATION}
+                ${getFormattedEventDate()} &bull; ${escapeHtml(ride.location)}
               </p>
             </td>
           </tr>
@@ -360,7 +401,7 @@ export function getEmailTemplate(content: string, title: string, preheaderText =
           <tr>
             <td align="center" style="padding: 16px 20px 0;">
               <p style="margin: 0; font-size: 11px; color: ${C.textMuted}; line-height: 1.5;">
-                You received this because you registered for ${EVENT_NAME}.
+                You received this because you registered for ${ride.name}.
               </p>
             </td>
           </tr>

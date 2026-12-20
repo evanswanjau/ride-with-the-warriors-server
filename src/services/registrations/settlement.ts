@@ -22,7 +22,8 @@ type NumberedRider = Awaited<ReturnType<typeof assignBibsIn>>[number];
 
 /** A confirmation email to each listed rider with an email (de-duplicated by the outbox). */
 async function confirmRiders(entryId: string, riders: NumberedRider[]) {
-    const entry = await prisma.registrationGroup.findUniqueOrThrow({ where: { id: entryId }, select: { circuitId: true, teamName: true } });
+    const entry = await prisma.registrationGroup.findUniqueOrThrow({ where: { id: entryId }, select: { circuitId: true, teamName: true, type: true } });
+    const family = entry.type === 'family' ? riders.filter(r => r.status !== 'CANCELLED').map(r => ({ name: `${r.firstName} ${r.lastName}`, bibNumber: r.bibNumber })) : undefined;
     await Promise.allSettled(riders.filter(r => r.email && r.status !== 'CANCELLED' && r.status !== 'UNPAID').map(r =>
         sendConfirmationEmail({
             id: r.id,
@@ -35,6 +36,7 @@ async function confirmRiders(entryId: string, riders: NumberedRider[]) {
             status: r.status,
             category: r.category || undefined,
             teamName: entry.teamName || undefined,
+            family,
             gender: r.gender,
             dob: r.dob,
             idNumber: r.idNumber,

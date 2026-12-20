@@ -1,5 +1,5 @@
 /** The email bodies: registration, raffle and enquiry (services/emailService.ts sends them). */
-import { EVENT_NAME, SUPPORT_EMAIL, WEBSITE_URL, C, EmailType, RegistrationData, RaffleTicketData, EnquiryData, getNumericId, renderButton, renderIdBlock, renderDetailsTable, renderEventMeta, renderChecklist, getEmailTemplate, oneLine, escapeHtml } from './emailLayout.js';
+import { ride, renderFamilyBibs, SUPPORT_EMAIL, WEBSITE_URL, C, EmailType, RegistrationData, RaffleTicketData, EnquiryData, getNumericId, renderButton, renderIdBlock, renderDetailsTable, renderEventMeta, renderChecklist, getEmailTemplate, oneLine, escapeHtml } from './emailLayout.js';
 
 // --- EMAIL GENERATORS ---
 
@@ -18,6 +18,7 @@ export function getConfirmationEmail(data: RegistrationData): { subject: string;
     </p>
 
     ${renderIdBlock('Registration ID', getNumericId(data.bibNumber ?? data.id), 'Present this at event check-in')}
+    ${data.family ? renderFamilyBibs(data.family) : ''}
     ${renderDetailsTable(data)}
     ${renderEventMeta(data)}
 
@@ -37,7 +38,7 @@ export function getConfirmationEmail(data: RegistrationData): { subject: string;
     </p>`;
 
   return {
-    subject: `Registration Confirmed — ${EVENT_NAME}`,
+    subject: `Registration Confirmed — ${ride.name}`,
     html: getEmailTemplate(content, 'Registration Confirmed', `Your Registration ID is ${getNumericId(data.bibNumber ?? data.id)}`),
   };
 }
@@ -67,7 +68,7 @@ export function getPaymentReminderEmail(data: RegistrationData, daysMessage: str
     </p>`;
 
   return {
-    subject: `Payment Pending — ${EVENT_NAME}`,
+    subject: `Payment Pending — ${ride.name}`,
     html: getEmailTemplate(content, 'Complete Your Registration', "Secure your spot — payment required."),
   };
 }
@@ -145,7 +146,7 @@ export function getEventReminderEmail(data: RegistrationData, daysUntil: number)
     </p>`;
 
   return {
-    subject: `${cfg.eyebrow} — ${EVENT_NAME}`,
+    subject: `${cfg.eyebrow} — ${ride.name}`,
     html: getEmailTemplate(content, cfg.eyebrow, cfg.preheader),
   };
 }
@@ -211,7 +212,7 @@ export function getRaffleConfirmationEmail(data: RaffleTicketData): { subject: s
     </p>`;
 
   return {
-    subject: `Raffle Entry Confirmed — ${EVENT_NAME}`,
+    subject: `Raffle Entry Confirmed — ${ride.name}`,
     html: getEmailTemplate(content, 'Raffle Entry Confirmed', `Your ticket ${data.quantity === 1 ? 'code is' : 'codes:'} ${data.ids.join(', ')}`),
   };
 }
@@ -241,7 +242,7 @@ export function getRafflePaymentReminderEmail(data: RafflePaymentReminderData): 
     </p>`;
 
   return {
-    subject: `Complete your ${data.ticketCount > 1 ? 'raffle entries' : 'raffle entry'} - ${EVENT_NAME}`,
+    subject: `Complete your ${data.ticketCount > 1 ? 'raffle entries' : 'raffle entry'} - ${ride.name}`,
     html: getEmailTemplate(content, 'Complete Your Raffle Entry', "Secure your raffle tickets — payment required."),
   };
 }

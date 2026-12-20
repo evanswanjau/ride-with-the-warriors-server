@@ -13,7 +13,7 @@ import { createHash, randomBytes } from 'crypto';
 import { prisma } from '../storage/prisma.js';
 import type { AdminRole } from '../middleware/auth.js';
 import { enqueue, serializeMail } from './outbox.js';
-import { C, EMAIL_FROM, WEBSITE_URL, getEmailTemplate, renderButton } from './emailLayout.js';
+import { C, EMAIL_FROM, WEBSITE_URL, getEmailTemplate, loadRide, renderButton } from './emailLayout.js';
 
 export const ADMIN_ROLES: readonly AdminRole[] = ['viewer', 'admin', 'super_admin'];
 export const INVITE_TTL_MS = 48 * 3600_000;
@@ -61,6 +61,7 @@ async function queueInviteEmail(to: string, name: string, role: AdminRole, url: 
     <p style="margin: 18px 0 0; font-size: 13px; line-height: 1.6; color: ${C.textMuted};">
       The link works once and expires in 48 hours. If you weren't expecting this, ignore this email.
     </p>`;
+    await loadRide();
     // Queued like every other email, so the messaging lock and allowlist apply.
     await enqueue({
         channel: 'EMAIL',
