@@ -32,10 +32,10 @@ export type DraftPrice = {
  * The price and categories of a draft. pricing is null while it cannot be priced yet (no riders,
  * or a rider whose category needs a date of birth has none).
  */
-export async function priceDraft(entry: DraftEntry, riders: PricedRider[], event: Pick<EventRow, 'year' | 'bikeHirePrice' | 'date'>): Promise<DraftPrice> {
+export async function priceDraft(entry: DraftEntry, riders: PricedRider[], event: Pick<EventRow, 'year' | 'bikeHirePrice' | 'date'>, client?: Tx): Promise<DraftPrice> {
     const unpriced: DraftPrice = { pricing: null, classifications: [], riders: riders.map(r => ({ id: r.id, category: null, amount: 0 })) };
     if (riders.length === 0) return unpriced;
-    const base = { event, circuitId: entry.circuitId };
+    const base = { event, circuitId: entry.circuitId, client };
 
     if (entry.type === 'individual') {
         const r = riders[0];

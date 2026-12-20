@@ -10,6 +10,8 @@ import {
 } from '../../services/adminRegistrations.js';
 import { yearParam } from '../../services/events.js';
 import { registrationTotals } from '../../services/dashboardStats.js';
+import { idNumberString } from '../../validation/idNumber.js';
+import { militaryEntries } from '../../services/registrations/militaryEntries.js';
 
 export const adminRegistrationsRouter = Router();
 
@@ -92,7 +94,7 @@ adminRegistrationsRouter.get('/', requireAdmin, async (req, res) => {
 // (PATCH /me/riders/:id refuses it), so this is the only way, and it is audited
 // with the old and new value on top of the generic admin audit row.
 const idNumberSchema = z.object({
-    idNumber: z.string().trim().min(4, 'Enter the ID or passport number').max(30),
+    idNumber: idNumberString().refine(v => v !== '', 'Enter the ID or passport number'),
     reason: z.string().trim().min(3, 'Give a reason for the change').max(500),
 });
 
@@ -216,6 +218,16 @@ adminRegistrationsRouter.post('/:id/refund-notes', requireAdmin, action(async (r
     const note = await addRefundNote(req.params.id, body.data, req.admin!);
     await audit(req, 'refund-note', req.params.id, { note: note.note, amountKes: note.amountKes });
     res.status(201).json({ note });
+}));
+
+// Military entries (free when declared), read only: GET ?year=2027 (the newest event by default)
+// lists them with their riders (services/registrations/militaryEntries.ts).
+const militaryListSchema = z.object({ year: z.coerce.number().int().min(2000).max(2100).optional() });
+adminRegistrationsRouter.get('/military', requireAdmin, action(async (req, res) => {
+    const q = militaryListSchema.safeParse({ year: req.query.year });
+    if (!q.success) return invalid(res, q.error);
+    const year = q.data.year ?? (await prisma.event.findFirst({ orderBy: { year: 'desc' }, select: { year: true } }))?.year ?? new Date().getFullYear();
+    res.json({ year, ...await militaryEntries(year) });
 }));
 
 adminRegistrationsRouter.get('/:id/history', requireAdmin, action(async (req, res) => {

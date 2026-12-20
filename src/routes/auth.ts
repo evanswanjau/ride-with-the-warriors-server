@@ -12,7 +12,6 @@
  *     old contact is told.
  */
 import { Router, type Response } from 'express';
-import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { prisma } from '../storage/prisma.js';
 import { parseIdentifier, Identifier } from '../utils/identity.js';
@@ -23,21 +22,9 @@ import { requireUser, UserRequest } from '../middleware/userAuth.js';
 import { writeAccountAudit } from '../middleware/adminAudit.js';
 import { sendContactChangedEmail } from '../services/emailService.js';
 import { smsService } from '../services/smsService.js';
-import { rateLimitsOff } from '../middleware/rateLimit.js';
+import { contactLimiter, ipKey, loginStartLimiter, loginVerifyLimiter } from '../middleware/rateLimit.js';
 
 export const authRouter = Router();
-
-// Per-IP limits are skipped in the test suite and local E2E (many logins from
-// one IP); the per-address OTP limit in otpService still applies.
-const skipInTests = rateLimitsOff;
-const limitMessage = { error: { code: 'TOO_MANY_REQUESTS', message: 'Too many attempts. Please try again later.' } };
-const startLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false, message: limitMessage, skip: skipInTests });
-const verifyLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false, message: limitMessage, skip: skipInTests });
-// Contact changes: per account, on top of the per-IP and per-address limits.
-const contactLimiter = rateLimit({
-    windowMs: 60 * 60 * 1000, max: 5, standardHeaders: true, legacyHeaders: false, message: limitMessage, skip: skipInTests,
-    keyGenerator: (req) => `account:${(req as UserRequest).account?.id}`,
-});
 
 const CONTACT_PURPOSES = ['ADD_CONTACT', 'CHANGE_CONTACT'];
 
@@ -58,7 +45,8 @@ function badIdentifier(res: Response) {
 function otpFailure(res: Response, err: unknown) {
     if (err instanceof OtpError) {
         const status = err.code === 'TOO_MANY_CODES' || err.code === 'TOO_MANY_ATTEMPTS' ? 429 : err.code === 'SEND_FAILED' ? 502 : 400;
-        return res.status(status).json({ error: { code: err.code, message: err.message } });
+        if (err.retryAfterSeconds) res.setHeader('Retry-After', String(err.retryAfterSeconds));
+        return res.status(status).json({ error: { code: err.code, message: err.message, ...(err.retryAfterSeconds ? { details: { retryAfterSeconds: err.retryAfterSeconds } } : {}) } });
     }
     throw err;
 }
@@ -73,7 +61,7 @@ async function findAccount(id: Identifier) {
         : prisma.account.findUnique({ where: { phone: id.value } });
 }
 
-authRouter.post('/start', startLimiter, async (req, res, next) => {
+authRouter.post('/start', loginStartLimiter, async (req, res, next) => {
     try {
         const body = startSchema.safeParse(req.body);
         if (!body.success) return badIdentifier(res);
@@ -87,8 +75,8 @@ authRouter.post('/start', startLimiter, async (req, res, next) => {
 
         try {
             const { devCode } = existing
-                ? await issueOtp(id, 'LOGIN')
-                : await issueOtp(id, 'SIGNUP', { firstName: body.data.firstName, lastName: body.data.lastName ?? '' });
+                ? await issueOtp(id, 'LOGIN', undefined, ipKey(req))
+                : await issueOtp(id, 'SIGNUP', { firstName: body.data.firstName, lastName: body.data.lastName ?? '' }, ipKey(req));
             return res.json({ ok: true, isNewAccount: !existing, channel: id.kind, sentTo: masked(id), ...(devCode ? { devCode } : {}) });
         } catch (err) {
             return otpFailure(res, err);
@@ -98,7 +86,7 @@ authRouter.post('/start', startLimiter, async (req, res, next) => {
     }
 });
 
-authRouter.post('/verify', verifyLimiter, async (req, res, next) => {
+authRouter.post('/verify', loginVerifyLimiter, async (req, res, next) => {
     try {
         const body = verifySchema.safeParse(req.body);
         if (!body.success) return res.status(400).json({ error: { code: 'VALIDATION', message: 'Enter the 6-digit code.' } });
@@ -156,7 +144,7 @@ authRouter.post('/logout', requireUser, async (req: UserRequest, res, next) => {
 
 // ─── Add or change the logged-in account's email or phone ─────────────────────
 
-authRouter.post('/contact/start', requireUser, startLimiter, contactLimiter, async (req: UserRequest, res, next) => {
+authRouter.post('/contact/start', loginStartLimiter, requireUser, contactLimiter, async (req: UserRequest, res, next) => {
     try {
         const id = parseIdentifier(req.body?.identifier);
         if (!id) return badIdentifier(res);
@@ -170,7 +158,7 @@ authRouter.post('/contact/start', requireUser, startLimiter, contactLimiter, asy
         }
         try {
             const purpose = current ? 'CHANGE_CONTACT' : 'ADD_CONTACT';
-            const { devCode } = await issueOtp(id, purpose, { accountId: req.account!.id });
+            const { devCode } = await issueOtp(id, purpose, { accountId: req.account!.id }, ipKey(req));
             return res.json({ ok: true, change: !!current, sentTo: masked(id), ...(devCode ? { devCode } : {}) });
         } catch (err) {
             return otpFailure(res, err);
@@ -193,7 +181,7 @@ async function noticeToOldContact(kind: 'email' | 'phone', oldValue: string, new
     }
 }
 
-authRouter.post('/contact/verify', requireUser, verifyLimiter, async (req: UserRequest, res, next) => {
+authRouter.post('/contact/verify', loginVerifyLimiter, requireUser, async (req: UserRequest, res, next) => {
     try {
         const body = verifySchema.safeParse(req.body);
         if (!body.success) return res.status(400).json({ error: { code: 'VALIDATION', message: 'Enter the 6-digit code.' } });

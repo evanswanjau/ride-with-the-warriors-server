@@ -68,83 +68,11 @@ export const invalidEmails = [
 ];
 
 export const invalidIdNumbers = [
-    '123',           // Too short (IDs/passports are 4-10 digits)
-    '12345678901',   // Too long (11 digits)
-    'abcd1234',      // Contains letters
-];
-
-// Pricing category fixtures
-export const mockPricingCategories = [
-    {
-        id: 'cat-1',
-        circuitId: 'blitz',
-        type: 'individual',
-        familyCategory: null,
-        minAge: 19,
-        maxAge: 49,
-        categoryName: 'Rider',
-        regRange: '2001-3000',
-        price: 2000,
-        colorCode: 'Red',
-        hexColor: '#FF0000',
-        remarks: 'Standard adult category',
-    },
-    {
-        id: 'cat-2',
-        circuitId: 'blitz',
-        type: 'individual',
-        familyCategory: null,
-        minAge: 50,
-        maxAge: 999,
-        categoryName: 'Veteran',
-        regRange: '3001-4000',
-        price: 2000,
-        colorCode: 'Blue',
-        hexColor: '#0000FF',
-        remarks: 'Veteran category',
-    },
-    {
-        id: 'cat-3',
-        circuitId: 'recon',
-        type: 'team',
-        familyCategory: null,
-        minAge: null,
-        maxAge: null,
-        categoryName: 'Team',
-        regRange: '5001-6000',
-        price: 9000,
-        colorCode: 'Green',
-        hexColor: '#00FF00',
-        remarks: 'Team entry',
-    },
-    {
-        id: 'cat-4',
-        circuitId: 'family',
-        type: 'family',
-        familyCategory: 'cubs',
-        minAge: 4,
-        maxAge: 8,
-        categoryName: 'Cubs',
-        regRange: '7001-7500',
-        price: 1000,
-        colorCode: 'Yellow',
-        hexColor: '#FFFF00',
-        remarks: 'Young riders 4-8',
-    },
-    {
-        id: 'cat-5',
-        circuitId: 'family',
-        type: 'family',
-        familyCategory: 'champs',
-        minAge: 9,
-        maxAge: 13,
-        categoryName: 'Champs',
-        regRange: '7501-8000',
-        price: 1000,
-        colorCode: 'Orange',
-        hexColor: '#FFA500',
-        remarks: 'Young riders 9-13',
-    },
+    '123',           // Too short (national IDs are 4-10 digits)
+    'AB123',         // Too short for a passport (6-12 letters and digits)
+    'AB1234567890X', // Too long for a passport (13)
+    '1234567890123', // Too long (13 digits)
+    'AB-123456',     // Only letters and digits
 ];
 
 // Admin fixtures

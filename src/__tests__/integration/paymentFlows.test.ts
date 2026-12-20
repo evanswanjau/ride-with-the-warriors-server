@@ -280,6 +280,19 @@ describe.skipIf(!hasDb)('Payment flows (STK push → callback)', () => {
             expect(t?.ticketNumber).toBeNull();
         });
 
+        it('many requests at once for several tickets send one prompt each time', async () => {
+            for (let round = 0; round < 4; round++) {
+                const { token } = await login(`raffle-many${round}@example.com`);
+                const { body } = await request.post('/api/v1/raffle').set(auth(token)).send({ idNumber: '28888888', phoneNumber: PHONE, quantity: 10 });
+                const ids = body.ticketIds as string[];
+                // The same tickets, listed in a different order by each request.
+                const answers = await Promise.all(Array.from({ length: 8 }, (_, i) => request.post('/api/v1/raffle/pay/stk-push').set(auth(token))
+                    .send({ ticketIds: [...ids.slice(i), ...ids.slice(0, i)], phoneNumber: PHONE })));
+                expect(answers.map(r => r.status).sort()).toEqual([200, ...Array(7).fill(409)]);
+                expect(await prisma.payment.count({ where: { raffleTicketIds: { hasSome: ids } } })).toBe(1);
+            }
+        });
+
         it('cannot pay for tickets that belong to someone else', async () => {
             const { ticketIds } = await buyTickets(1);
             const other = await login('other@example.com');

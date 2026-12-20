@@ -74,6 +74,14 @@ describe('Registration Validation Schemas', () => {
                 expect(result.success).toBe(false);
             });
 
+            it('accepts a passport number, stored without spaces in upper case', () => {
+                for (const [given, stored] of [['ak1234567', 'AK1234567'], ['A 1234 567', 'A1234567'], ['123456789012', '123456789012'], ['C00123', 'C00123']]) {
+                    const result = riderDetailsSchema.safeParse({ ...validIndividualRider, idNumber: given });
+                    expect(result.success).toBe(true);
+                    expect(result.data?.idNumber).toBe(stored);
+                }
+            });
+
             it('should accept valid 8-digit ID', () => {
                 const valid = { ...validIndividualRider, idNumber: '12345678' };
                 const result = riderDetailsSchema.safeParse(valid);

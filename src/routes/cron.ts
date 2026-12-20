@@ -7,7 +7,9 @@ import { timingSafeEqual } from 'crypto';
 import { expireStalePayments } from '../services/payments.js';
 import { cleanupExpiredLogins } from '../services/cleanup.js';
 import { processOutbox, cleanupNotifications } from '../services/outbox.js';
+import { finishPaidEntries } from '../services/payments.js';
 import { reconcilePayments } from '../services/reconciliation.js';
+import { smsService } from '../services/smsService.js';
 import { runScheduledTasks } from '../services/reminderScheduler.js';
 import { messagingDisabled } from '../utils/messaging.js';
 
@@ -24,18 +26,20 @@ function requireCronSecret(req: Request, res: Response, next: NextFunction) {
 }
 
 /**
- * The daily job (vercel.json): expires unanswered M-Pesa prompts and deletes
- * expired login codes and sessions.
+ * The daily job (vercel.json): expires unanswered M-Pesa prompts, deletes expired
+ * login codes and sessions, and warns the organisers when the SMS credit is low.
  */
 cronRouter.get('/daily', requireCronSecret, async (_req, res, next) => {
     try {
         const expired = await expireStalePayments();
         const cleaned = await cleanupExpiredLogins();
         const notifications = await cleanupNotifications();
+        const smsCredit = await smsService.checkCredit();
         // Safety net in case the every-minute outbox job is not scheduled.
+        const finishedEntries = await finishPaidEntries();
         const outbox = await processOutbox();
         console.log(`[Cron] daily: expired ${expired} payment prompt(s); removed ${cleaned.otpCodes} code(s), ${cleaned.userSessions} rider session(s), ${cleaned.adminSessions} admin session(s), ${notifications} old notification(s)`);
-        res.json({ expired, ...cleaned, notificationsRemoved: notifications, outbox });
+        res.json({ expired, ...cleaned, notificationsRemoved: notifications, smsCredit, finishedEntries, outbox });
     } catch (err) {
         next(err);
     }
@@ -63,11 +67,15 @@ cronRouter.get('/expire-payments', requireCronSecret, async (_req, res, next) =>
 
 /**
  * Notification outbox worker: sends queued email and SMS (src/services/outbox.ts).
- * Meant to run every minute (Vercel Cron schedule "* * * * *").
+ * Meant to run every minute, called by cron-job.org (docs/STAGING.md): Vercel's free plan
+ * only runs jobs once a day.
  */
 cronRouter.get('/notifications', requireCronSecret, async (_req, res, next) => {
     try {
-        res.json(await processOutbox());
+        // A paid entry left unpaid by a settle that stopped half way is finished first.
+        const finishedEntries = await finishPaidEntries();
+        // cron-job.org stops waiting after 30 seconds; what is left goes out a minute later.
+        res.json({ ...await processOutbox({ budgetMs: 20_000 }), finishedEntries });
     } catch (err) {
         next(err);
     }

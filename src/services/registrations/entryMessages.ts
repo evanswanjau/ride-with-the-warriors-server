@@ -7,7 +7,7 @@
 import { createHash, randomBytes } from 'crypto';
 import { enqueue, serializeMail } from '../outbox.js';
 import { smsService } from '../smsService.js';
-import { EMAIL_FROM, WEBSITE_URL, escapeHtml, getEmailTemplate, renderButton } from '../emailLayout.js';
+import { EMAIL_FROM, WEBSITE_URL, escapeHtml, getEmailTemplate, loadRide, renderButton } from '../emailLayout.js';
 
 /** A link token (shown once, in the message) and the hash that is stored. */
 export function newToken(bytes = 16): { token: string; hash: string } {
@@ -43,6 +43,7 @@ export async function queueLinkMessage(m: LinkMessage): Promise<('SMS' | 'EMAIL'
         used.push('SMS');
     }
     if (m.email) {
+        await loadRide();
         const content = `<p style="margin: 0 0 18px; font-size: 15px; line-height: 1.6;">${escapeHtml(m.body)}</p>${renderButton(m.link, m.button)}`;
         await enqueue({
             channel: 'EMAIL', recipient: m.email, template: `email:${m.template}`, dedupeKey: `email:${m.dedupeKey}`,

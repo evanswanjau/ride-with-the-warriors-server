@@ -7,9 +7,14 @@ import type { EmailType } from './emailLayout.js';
 import { processOutbox } from './outbox.js';
 import { reconcilePayments } from './reconciliation.js';
 import { smsService } from './smsService.js';
+import { currentEvent, type EventRow } from './events.js';
 import { createShortLink, getLinkForEntity } from '../utils/shortLinkService.js';
 
-const EVENT_DATE = process.env.EVENT_DATE || '2026-07-05';
+/** The ride day at midnight; null while the event has no date (then nothing is sent). */
+function rideDay(event: EventRow): Date | null {
+    if (!event.date) return null;
+    return new Date(event.date.getUTCFullYear(), event.date.getUTCMonth(), event.date.getUTCDate());
+}
 
 // Calculate days between two dates
 function daysBetween(date1: Date, date2: Date): number {
@@ -41,11 +46,12 @@ function getNumericId(id: string): string {
 }
 
 // Process payment reminders for unpaid registrations
-async function processPaymentReminders() {
+async function processPaymentReminders(event: EventRow) {
     console.log('[Scheduler] Processing payment reminders...');
 
     const unpaidRegistrations = await prisma.registration.findMany({
         where: {
+            eventYear: event.year,
             status: 'UNPAID',
             email: { not: null },
         },
@@ -53,11 +59,10 @@ async function processPaymentReminders() {
     });
 
     const today = getToday();
-    const eventDate = new Date(EVENT_DATE);
-    eventDate.setHours(0, 0, 0, 0);
+    const eventDate = rideDay(event);
 
     // Stop reminders once event day is reached
-    if (today >= eventDate) {
+    if (!eventDate || today >= eventDate) {
         console.log('[Scheduler] Event day reached or passed. Skipping payment reminders.');
         return;
     }
@@ -97,15 +102,14 @@ async function processPaymentReminders() {
 }
 
 // Process payment reminders for unpaid raffle tickets
-async function processRafflePaymentReminders() {
+async function processRafflePaymentReminders(event: EventRow) {
     console.log('[Scheduler] Processing raffle payment reminders...');
 
     const today = getToday();
-    const eventDate = new Date(EVENT_DATE);
-    eventDate.setHours(0, 0, 0, 0);
+    const eventDate = rideDay(event);
 
     // Stop reminders once event day is reached
-    if (today >= eventDate) {
+    if (!eventDate || today >= eventDate) {
         console.log('[Scheduler] Event day reached or passed. Skipping raffle reminders.');
         return;
     }
@@ -115,6 +119,7 @@ async function processRafflePaymentReminders() {
 
     const unpaidRaffles = await prisma.raffleTicket.findMany({
         where: {
+            eventYear: event.year,
             status: 'UNPAID',
             email: { not: '' },
             createdAt: { lte: cutoffDate }
@@ -136,7 +141,7 @@ async function processRafflePaymentReminders() {
     for (const email of Object.keys(groups)) {
         const group = groups[email];
         const ticketIds = group.tickets.map(r => r.id);
-        const totalAmount = group.tickets.length * 1000;
+        const totalAmount = group.tickets.length * event.rafflePrice;
 
         const createdAt = new Date(group.oldestDate);
         createdAt.setHours(0, 0, 0, 0);
@@ -173,11 +178,11 @@ async function processRafflePaymentReminders() {
 }
 
 // Process event reminders for paid registrations
-async function processEventReminders() {
+async function processEventReminders(event: EventRow) {
     console.log('[Scheduler] Processing event reminders...');
 
-    const eventDate = new Date(EVENT_DATE);
-    eventDate.setHours(0, 0, 0, 0);
+    const eventDate = rideDay(event);
+    if (!eventDate) return;
     const today = getToday();
     const daysUntilEvent = daysBetween(today, eventDate);
 
@@ -191,6 +196,7 @@ async function processEventReminders() {
 
     const paidRegistrations = await prisma.registration.findMany({
         where: {
+            eventYear: event.year,
             status: { in: ['PAID', 'CONFIRMED'] },
             email: { not: null },
         },
@@ -255,9 +261,10 @@ export async function runScheduledTasks() {
     await smsService.checkBalance(); // Added tracking balance
 
     try {
-        await processPaymentReminders();
-        await processRafflePaymentReminders();
-        await processEventReminders();
+        const event = await currentEvent();
+        await processPaymentReminders(event);
+        await processRafflePaymentReminders(event);
+        await processEventReminders(event);
         console.log('[Scheduler] Scheduled tasks completed');
     } catch (error) {
         console.error('[Scheduler] Error running scheduled tasks:', error);
@@ -303,7 +310,7 @@ export function initializeScheduler() {
     cron.schedule('30 5 * * *', async () => {
         console.log('[Scheduler] Early race-day cron triggered at', new Date().toISOString());
         try {
-            await processEventReminders();
+            await processEventReminders(await currentEvent());
         } catch (error) {
             console.error('[Scheduler] Error in early race-day cron:', error);
         }

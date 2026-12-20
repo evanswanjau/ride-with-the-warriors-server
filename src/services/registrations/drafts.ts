@@ -14,7 +14,7 @@ import type { Prisma, RegistrationGroup } from '../../generated/client/index.js'
 import { prisma } from '../../storage/prisma.js';
 import { entryTypeError, entryTypeOf, findCircuit } from '../circuits.js';
 import { BIKES_SOLD_OUT, bikesLeft, type EventRow } from '../events.js';
-import { EXPIRE_AFTER_MS } from '../payments.js';
+import { EXPIRE_AFTER_MS, inFlightFor, IN_FLIGHT_MS } from '../payments.js';
 import { entryCode, entryRiders } from './entries.js';
 import { priceDraft, writeDraftPrice, ageOnRideDay } from './draftPricing.js';
 import { checkDraft, type Missing } from './draftCheck.js';
@@ -40,13 +40,19 @@ export function findDraft(accountId: string, eventYear: number) {
     return prisma.registrationGroup.findUnique({ where: { draftKey: draftKeyOf(accountId, eventYear) } });
 }
 
-/** Refuses changes to an entry that is paid, or has an M-Pesa prompt in progress. */
-async function assertEditable(tx: Tx, entry: Pick<RegistrationGroup, 'id' | 'status'>) {
+/** Refuses changes to an entry that is paid, or has an M-Pesa prompt sent in the last `promptMs`. */
+async function assertEditable(tx: Tx, entry: Pick<RegistrationGroup, 'id' | 'status'>, promptMs: number) {
     if (entry.status !== 'UNPAID') throw new DraftError(409, 'ALREADY_PAID', 'This entry is paid and can no longer be changed.');
-    const pending = await tx.payment.count({
-        where: { registrationGroupId: entry.id, status: 'PENDING', createdAt: { gt: new Date(Date.now() - EXPIRE_AFTER_MS) } },
+    const pending = await tx.payment.findFirst({
+        where: { registrationGroupId: entry.id, status: 'PENDING', createdAt: { gt: new Date(Date.now() - promptMs) } },
+        orderBy: { createdAt: 'desc' },
+        select: { createdAt: true },
     });
-    if (pending > 0) throw new DraftError(409, 'PAYMENT_IN_PROGRESS', 'An M-Pesa prompt for this entry is in progress. Complete it or wait for it to expire before changing the entry.');
+    if (!pending) return;
+    if (promptMs === IN_FLIGHT_MS) {
+        throw new DraftError(409, 'PAYMENT_IN_PROGRESS', 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.', { retryAfterSeconds: inFlightFor(pending.createdAt) });
+    }
+    throw new DraftError(409, 'PAYMENT_IN_PROGRESS', 'An M-Pesa prompt for this entry is in progress. Complete it or wait for it to expire before changing the entry.');
 }
 
 /** Riders in position order, as the pricing and the bike hire need them. */
@@ -102,7 +108,7 @@ export async function refreshDraft(tx: Tx, entryId: string, event: EventRow) {
     const entry = await tx.registrationGroup.findUniqueOrThrow({ where: { id: entryId } });
     await applyGuardian(tx, entry);
     const rows = await draftRows(tx, entryId);
-    const price = await priceDraft(entry, rows, event);
+    const price = await priceDraft(entry, rows, event, tx);
     await writeDraftPrice(tx, entry, rows.map(r => r.id), price);
     await syncBikeHire(tx, entry, rows, event);
 }
@@ -126,17 +132,17 @@ export function withDraft<T>(accountId: string, event: EventRow, change: (tx: Tx
     return lockedDraft(tx => tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "RegistrationGroup" WHERE "draftKey" = ${key} FOR UPDATE`, event, change);
 }
 
-/** withDraft for a draft known by its id (a team member joining the captain's draft). */
-export function withDraftById<T>(entryId: string, event: EventRow, change: (tx: Tx, entry: RegistrationGroup) => Promise<T>): Promise<{ entryId: string; result: T }> {
-    return lockedDraft(tx => tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "RegistrationGroup" WHERE "id" = ${entryId} AND "draftKey" IS NOT NULL FOR UPDATE`, event, change);
+/** withDraft for a draft known by its id (a team member joining the captain's draft). `promptMs`: see assertEditable. */
+export function withDraftById<T>(entryId: string, event: EventRow, change: (tx: Tx, entry: RegistrationGroup) => Promise<T>, promptMs?: number): Promise<{ entryId: string; result: T }> {
+    return lockedDraft(tx => tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "RegistrationGroup" WHERE "id" = ${entryId} AND "draftKey" IS NOT NULL FOR UPDATE`, event, change, promptMs);
 }
 
-async function lockedDraft<T>(lock: (tx: Tx) => Promise<{ id: string }[]>, event: EventRow, change: (tx: Tx, entry: RegistrationGroup) => Promise<T>) {
+async function lockedDraft<T>(lock: (tx: Tx) => Promise<{ id: string }[]>, event: EventRow, change: (tx: Tx, entry: RegistrationGroup) => Promise<T>, promptMs = EXPIRE_AFTER_MS) {
     return prisma.$transaction(async (tx) => {
         const locked = await lock(tx);
         if (locked.length === 0) throw new DraftError(404, 'NO_DRAFT', 'Start your entry first: choose a circuit and the entry type.');
         const entry = await tx.registrationGroup.findUniqueOrThrow({ where: { id: locked[0].id } });
-        await assertEditable(tx, entry);
+        await assertEditable(tx, entry, promptMs);
         const result = await change(tx, entry);
         await refreshDraft(tx, entry.id, event);
         return { entryId: entry.id, result };
@@ -158,13 +164,17 @@ async function validateHeader(event: EventRow, input: DraftHeaderInput) {
 export async function saveDraftHeader(accountId: string, event: EventRow, input: DraftHeaderInput): Promise<{ entryId: string; created: boolean }> {
     const circuit = await validateHeader(event, input);
     const family = input.type === 'family';
+    // Left out: kept. null: cleared. A team name belongs to team entries only.
+    const guardian = input.guardian === null ? { relationship: null, phone: null } : input.guardian;
     const header = {
         circuitId: input.circuitId, eventCircuitId: circuit.id, type: input.type, entryType: entryTypeOf(input.type),
-        teamName: input.type === 'team' ? (input.teamName ?? null) : null,
-        ...(input.hireBike !== undefined ? { hireBike: input.hireBike } : {}),
-        ...(input.isMilitary !== undefined ? { declaredMilitary: input.isMilitary } : {}),
-        ...(family && input.guardian?.relationship !== undefined ? { guardianRelationship: input.guardian.relationship } : {}),
-        ...(family && input.guardian?.phone !== undefined ? { guardianPhone: input.guardian.phone } : {}),
+        ...(input.type !== 'team' ? { teamName: null } : input.teamName !== undefined ? { teamName: input.teamName } : {}),
+        ...(input.hireBike !== undefined ? { hireBike: input.hireBike ?? false } : {}),
+        ...(input.isMilitary !== undefined ? { declaredMilitary: input.isMilitary ?? false } : {}),
+        // Only a team pays rider by rider (services/registrations/splitPayment.ts).
+        ...(input.type !== 'team' ? { payMode: 'CAPTAIN' } : input.payMode !== undefined ? { payMode: input.payMode ?? 'CAPTAIN' } : {}),
+        ...(family && guardian?.relationship !== undefined ? { guardianRelationship: guardian.relationship } : {}),
+        ...(family && guardian?.phone !== undefined ? { guardianPhone: guardian.phone } : {}),
     };
     const wantsBike = async (entry: Pick<RegistrationGroup, 'id' | 'hireBike'> | null) => {
         if (!input.hireBike || entry?.hireBike) return;
@@ -222,6 +232,8 @@ export async function entryView(entryId: string, event: EventRow) {
         teamName: entry.teamName,
         hireBike: entry.hireBike,
         isMilitary: entry.declaredMilitary,
+        payMode: entry.payMode,
+        splitStartedAt: entry.splitStartedAt,
         guardian,
         invites: entry.type === 'team' ? await invitesOf(entry.id) : [],
         waitlist: entry.status === 'UNPAID' ? await waitlistPlace(entry.id) : null,
@@ -252,6 +264,8 @@ export async function entryView(entryId: string, event: EventRow) {
             category: r.category,
             amount: r.amountKes ?? 0,
             bibNumber: r.bibNumber,
+            status: r.status,
+            payLinkSentAt: r.payLinkSentAt,
         })),
         ready: entry.status === 'UNPAID' && missing.length === 0,
         missing,
@@ -260,4 +274,3 @@ export async function entryView(entryId: string, event: EventRow) {
     };
 }
 
-export type EntryView = Awaited<ReturnType<typeof entryView>>;

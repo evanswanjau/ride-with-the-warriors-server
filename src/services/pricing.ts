@@ -1,4 +1,4 @@
-import type { PricingCategory } from '../generated/client/index.js';
+import type { PricingCategory, Prisma } from '../generated/client/index.js';
 import type { QuoteRequest, RegistrationPayload } from '../validation/registrationSchemas.js';
 import { prisma } from '../storage/prisma.js';
 import { currentEvent, type EventRow } from './events.js';
@@ -60,8 +60,12 @@ export function clearPricingCache() {
   categoryCache.clear();
 }
 
-/** The pricing categories (prices and bib ranges) of one event year; the current event's by default. */
-export async function getPricingCategories(eventYear?: number): Promise<PricingCategoryRow[]> {
+/**
+ * The pricing categories (prices and bib ranges) of one event year; the current event's by default.
+ * Inside a transaction pass its client: a query on the shared client would need a second
+ * connection while the transaction holds one, and under load every connection ends up waiting.
+ */
+export async function getPricingCategories(eventYear?: number, client: Pick<Prisma.TransactionClient, 'pricingCategory'> = prisma): Promise<PricingCategoryRow[]> {
   const year = eventYear ?? (await currentEvent()).year;
   const now = Date.now();
   const cached = categoryCache.get(year);
@@ -70,7 +74,7 @@ export async function getPricingCategories(eventYear?: number): Promise<PricingC
   }
 
   try {
-    const found = await prisma.pricingCategory.findMany({ where: { eventYear: year }, select: CATEGORY_SELECT, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+    const found = await client.pricingCategory.findMany({ where: { eventYear: year }, select: CATEGORY_SELECT, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
     // priceKes and eventCircuitId are filled by a database trigger on every write; circuitId is
     // the circuit's slug, as the API has always returned it.
     const rows = found.map(({ priceKes, eventCircuit, ...c }) => ({ ...c, circuitId: eventCircuit?.slug ?? '', price: priceKes ?? 0 }));
@@ -152,9 +156,11 @@ export async function buildQuote(input: {
   | { riderDetails: { firstName: string; dob: string } }
   | { teamDetails: { teamName: string } }
   | { familyDetails: { riders: Record<'cubs' | 'champs' | 'tigers', Array<unknown>> } };
+  /** The transaction's client when called inside one (see getPricingCategories). */
+  client?: Pick<Prisma.TransactionClient, 'pricingCategory'>;
 }): Promise<QuoteResult> {
   const event = input.event ?? await currentEvent();
-  const categories = await getPricingCategories(event.year);
+  const categories = await getPricingCategories(event.year, input.client);
   const lineItems: PricingLineItem[] = [];
   const classifications: Classification[] = [];
   let totalAmount = 0;
@@ -181,12 +187,13 @@ export async function buildQuote(input: {
     const team = (input.payload as { teamDetails: { teamName: string; isMilitary?: boolean } }).teamDetails;
     const classification = getClassification(categories, input.circuitId, 'team');
     
-    const teamPrice = (input.payload as RegistrationPayload).teamDetails?.isMilitary ? 0 : classification.price;
+    const teamMilitary = !!team.isMilitary;
+    const teamPrice = teamMilitary ? 0 : classification.price;
     totalAmount = teamPrice;
     
     classifications.push(classification);
     lineItems.push({
-      label: `Team: ${team.teamName}${(input.payload as RegistrationPayload).teamDetails?.isMilitary ? ' (Military)' : ''}`,
+      label: `Team: ${team.teamName}${teamMilitary ? ' (Military)' : ''}`,
       amount: teamPrice,
       category: classification.category,
       regRange: classification.regRange,
@@ -199,6 +206,7 @@ export async function buildQuote(input: {
         riders: Record<'cubs' | 'champs' | 'tigers', Array<unknown>> 
       };
     }).familyDetails;
+    const guardianMilitary = !!family.guardian?.isMilitary;
 
     for (const catId of ['cubs', 'champs', 'tigers'] as const) {
       const riders = family.riders[catId] ?? [];
@@ -210,7 +218,7 @@ export async function buildQuote(input: {
       // If it's a family registration and the guardian is military, 
       // the 'tigers' (Parent) category should be free for the primary parent.
       // In the current logic, 'tigers' contains the parent if they ride.
-      if (catId === 'tigers' && family.guardian.isMilitary) {
+      if (catId === 'tigers' && guardianMilitary) {
         // Assume there's only one riding parent in tigers usually, 
         // or just subtract one parent's price.
         amount = Math.max(0, (riders.length - 1) * classification.price);
@@ -219,7 +227,7 @@ export async function buildQuote(input: {
       totalAmount += amount;
       classifications.push(classification);
       lineItems.push({
-        label: `${classification.category} (x${riders.length})${catId === 'tigers' && family.guardian.isMilitary ? ' [Military Parent Free]' : ''}`,
+        label: `${classification.category} (x${riders.length})${catId === 'tigers' && guardianMilitary ? ' [Military Parent Free]' : ''}`,
         amount,
         count: riders.length,
         category: classification.category,

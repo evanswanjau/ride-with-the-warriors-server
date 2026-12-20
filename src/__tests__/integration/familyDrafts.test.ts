@@ -91,6 +91,14 @@ describe.skipIf(!hasDb)('Family drafts', () => {
         expect(add.body.draft.pricing.totalAmount).toBe(1000);
     });
 
+    it('guardian: null clears the guardian details; left out keeps them', async () => {
+        const { headers } = await family();
+        const kept = await request.put('/api/v1/entries/draft').set(headers).send({ circuitId: 'family', type: 'family' });
+        expect(kept.body.draft.guardian).toMatchObject({ relationship: 'Mother', phone: '0722000111' });
+        const cleared = await request.put('/api/v1/entries/draft').set(headers).send({ circuitId: 'family', type: 'family', guardian: null });
+        expect(cleared.body.draft.guardian).toMatchObject({ relationship: null, phone: null });
+    });
+
     it('pays for three children in one prompt and numbers them', async () => {
         const { headers, entryId } = await family();
         for (const [name, dob] of [['A', '2019-01-01'], ['B', '2016-05-05'], ['C', '2014-02-02']]) {

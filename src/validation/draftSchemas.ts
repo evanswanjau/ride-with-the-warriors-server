@@ -5,6 +5,7 @@
  */
 import { z } from 'zod';
 import { parseDob } from '../services/riderProfiles.js';
+import { idNumberString } from './idNumber.js';
 
 const kenyanPhone = /^(?:254|\+254|0)?(7|1)\d{8}$/;
 
@@ -21,8 +22,7 @@ const dob = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use the format YYYY-MM-DD')
     .refine((v) => parseDob(v)! <= new Date(), 'Date of birth cannot be in the future')
     .refine((v) => Number(v.slice(0, 4)) >= 1900, 'Invalid date');
 
-const idNumber = z.string().trim()
-    .refine((v) => v === '' || /^\d{4,10}$/.test(v), 'ID must be 4-10 digits only')
+const idNumber = idNumberString()
     .transform((v) => (v === '' ? null : v))
     .nullable().optional();
 
@@ -57,15 +57,27 @@ export const addDraftRiderSchema = z.union([
 ]);
 
 /** PUT /entries/draft: what is being entered. */
+/**
+ * PUT /entries/draft. A field left out keeps its stored value (an older tab saving one field
+ * never wipes another); null clears it.
+ */
 export const draftHeaderSchema = z.object({
     circuitId: z.string().trim().min(1).max(40),
     type: z.enum(['individual', 'team', 'family']),
     teamName: optionalText(100),
-    hireBike: z.boolean().optional(),
-    /** Team captain or family guardian: the entry is military (free when declared, as in 2026). */
-    isMilitary: z.boolean().optional(),
+    hireBike: z.boolean().nullable().optional(),
+    /**
+     * Team captain or family guardian: the entry is military (free when declared). false or
+     * null takes it back.
+     */
+    isMilitary: z.boolean().nullable().optional(),
+    /**
+     * Team entries: CAPTAIN, the captain pays for everyone (the default), or EACH, each rider
+     * pays their own share (services/registrations/splitPayment.ts). null: CAPTAIN.
+     */
+    payMode: z.enum(['CAPTAIN', 'EACH']).nullable().optional(),
     /** Family entries: the guardian (the account holder). Children's emergency contact defaults to them. */
-    guardian: z.object({ relationship: optionalText(60), phone }).strict().optional(),
+    guardian: z.object({ relationship: optionalText(60), phone }).strict().nullable().optional(),
 }).strict();
 export type DraftHeaderInput = z.infer<typeof draftHeaderSchema>;
 
@@ -92,6 +104,9 @@ export const acceptInviteSchema = draftRiderSchema.required({
 
 /** POST /entries/:id/pay-link: where to send the pay-later link (the account's phone by default). */
 export const payLinkSchema = z.object({ phone, send: z.boolean().optional() }).strict();
+
+/** POST /entries/:id/share-links: a team paying rider by rider; riderId sends one rider's link only. */
+export const shareLinksSchema = z.object({ riderId: z.string().min(1).max(64).optional(), send: z.boolean().optional() }).strict();
 
 /** POST /entries/draft/copy: start from an earlier entry ("same team as last year"). */
 export const copyEntrySchema = z.object({ fromEntryId: z.string().min(1).max(64) }).strict();

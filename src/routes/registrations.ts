@@ -1,3 +1,4 @@
+import { shareFailure } from '../services/registrations/splitPayment.js';
 import { Router } from 'express';
 import { ZodError } from 'zod';
 
@@ -10,7 +11,7 @@ import { amountDue, createEntry, entryRiders, getRider } from '../services/regis
 import { registrationPaymentsRouter } from './registrationPayments.js';
 import { requireUser, optionalUser, UserRequest } from '../middleware/userAuth.js';
 import { linkGroupParticipants } from '../services/accountService.js';
-import { quoteLimiter } from '../middleware/rateLimit.js';
+import { quoteIpLimiter, quoteLimiter } from '../middleware/rateLimit.js';
 import { BIKES_SOLD_OUT, bikesLeft, currentEvent, registrationOpen } from '../services/events.js';
 
 export const registrationsRouter = Router();
@@ -60,7 +61,7 @@ async function parseEntry(base: QuoteRequest, eventYear: number): Promise<Parsed
   return { payload: { teamDetails } };
 }
 
-registrationsRouter.post('/quote', quoteLimiter, optionalUser, async (req: UserRequest, res, next) => {
+registrationsRouter.post('/quote', quoteIpLimiter, optionalUser, quoteLimiter, async (req: UserRequest, res, next) => {
   try {
     const base = quoteRequestSchema.parse(req.body);
 
@@ -186,6 +187,8 @@ registrationsRouter.get('/:id', requireUser, async (req: UserRequest, res) => {
   // Owner sees every rider of the entry; a participant sees only their own row.
   const riders = rec.accountId === me ? await entryRiders(entry.id) : [rec];
   const first = riders[0] ?? rec;
+  // A team paying rider by rider: this page is for this rider's own share.
+  const share = entry.splitStartedAt ? { amount: rec.amountKes ?? 0, ...await shareFailure(rec) } : null;
   const classifications = Array.isArray(entry.classifications) ? entry.classifications as { category?: string }[] : [];
   res.json({
     registration: {
@@ -206,13 +209,14 @@ registrationsRouter.get('/:id', requireUser, async (req: UserRequest, res) => {
       circuitId: entry.circuitId,
       phoneNumber: rec.phoneNumber,
       classifications: classifications.map((c) => ({ category: c?.category })),
-      pricing: { totalAmount: amountDue(entry) },
+      payMode: entry.payMode,
+      pricing: { totalAmount: share?.amount ?? amountDue(entry) },
       payload: {
         riderDetails: entry.type === 'individual' ? { firstName: first.firstName, lastName: first.lastName } : undefined,
         teamDetails: entry.type === 'team' ? { teamName: entry.teamName } : undefined,
         familyDetails: entry.type === 'family' ? { guardian: splitName(first.guardianName) } : undefined,
-        paymentFailed: entry.paymentFailed,
-        paymentFailureReason: entry.paymentFailureReason,
+        paymentFailed: share?.paymentFailed ?? entry.paymentFailed,
+        paymentFailureReason: share ? share.paymentFailureReason : entry.paymentFailureReason,
       },
     },
   });

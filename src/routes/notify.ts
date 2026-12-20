@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { publicFormLimiter } from '../middleware/rateLimit.js';
+import { publicFormIpLimiter, publicFormLimiter } from '../middleware/rateLimit.js';
 import { z } from 'zod';
 import { prisma } from '../storage/prisma.js';
 import { requireAdmin } from '../middleware/auth.js';
@@ -13,7 +13,7 @@ const subscribeSchema = z.object({
 });
 
 // POST /api/v1/notify — store an interest email
-notifyRouter.post('/', publicFormLimiter, async (req, res, next) => {
+notifyRouter.post('/', publicFormIpLimiter, publicFormLimiter, async (req, res, next) => {
     try {
         const { email, firstName } = subscribeSchema.parse(req.body);
 

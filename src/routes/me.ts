@@ -11,11 +11,12 @@ import { publicAccount } from '../services/accountService.js';
 import { buildQuote, type PricingResult } from '../services/pricing.js';
 import { requireUser, UserRequest } from '../middleware/userAuth.js';
 import { paymentGateway } from '../services/paymentGateway.js';
-import { beginAttempt, recordAttempt } from '../services/payments.js';
+import { attemptRefused, attemptSent, beginAttempt } from '../services/payments.js';
 import { BIKES_SOLD_OUT, bikesLeft, eventForYear } from '../services/events.js';
 import { syncRiderModel } from '../services/backfills/riderModel.js';
 import { amountDue, entryCodeOf, getRider, OLD_RIDER_COLUMNS, PAID_STATUSES } from '../services/registrations/entries.js';
 import { parseDob } from '../services/riderProfiles.js';
+import { DraftError, withDraftById } from '../services/registrations/drafts.js';
 
 
 export const meRouter = Router();
@@ -47,6 +48,9 @@ function riderView(r: Reg) {
         email: r.email,
         phoneNumber: r.phoneNumber,
         bikeHire: r.bikeHire ? { id: r.bikeHire.id, status: r.bikeHire.status, amount: r.bikeHire.amount } : null,
+        // A team paying rider by rider: this rider's share and when their pay link went out.
+        amountKes: r.amountKes,
+        payLinkSentAt: r.payLinkSentAt,
     };
 }
 
@@ -93,9 +97,12 @@ meRouter.get('/history', async (req: UserRequest, res, next) => {
                     circuitId: group?.circuitId ?? primary.circuitId,
                     teamName: group?.teamName ?? null,
                     status: group?.status ?? primary.status,
+                    payMode: group?.payMode ?? 'CAPTAIN',
+                    splitStartedAt: group?.splitStartedAt ?? null,
                     // Payment is made against the primary row.
                     paymentRegistrationId: primary.id,
-                    totalAmount: group?.totalAmount ?? rows.reduce((sum, r) => sum + (r.amountKes ?? 0), 0),
+                    // What is charged: with the hire bike booked before paying.
+                    totalAmount: group ? amountDue(group) : rows.reduce((sum, r) => sum + (r.amountKes ?? 0), 0),
                     createdAt: primary.createdAt,
                     riders: rows.map(riderView),
                 };
@@ -109,7 +116,10 @@ meRouter.get('/history', async (req: UserRequest, res, next) => {
                 type: r.registrationGroup?.type ?? r.type,
                 circuitId: r.registrationGroup?.circuitId ?? r.circuitId,
                 teamName: r.registrationGroup?.teamName ?? null,
-                status: r.registrationGroup?.status ?? r.status,
+                payMode: r.registrationGroup?.payMode ?? 'CAPTAIN',
+                splitStartedAt: r.registrationGroup?.splitStartedAt ?? null,
+                // A team paying rider by rider: this rider's own status.
+                status: r.registrationGroup?.splitStartedAt ? r.status : r.registrationGroup?.status ?? r.status,
                 paymentRegistrationId: null,
                 totalAmount: null,
                 createdAt: r.createdAt,
@@ -153,7 +163,12 @@ meRouter.post('/bike-hire', async (req: UserRequest, res, next) => {
             return res.status(400).json({ error: { code: 'ALREADY_EXISTS', message: 'A bike is already booked for this registration.' } });
         }
 
-        const unpaid = entry.status === 'UNPAID';
+        const split = !!entry.splitStartedAt;
+        if (split && reg.status === 'UNPAID') {
+            // The shares are fixed; a bike is booked on its own once the rider has paid.
+            return res.status(409).json({ error: { code: 'PAY_SHARE_FIRST', message: 'Pay this rider\'s share first, then book the bike.' } });
+        }
+        const unpaid = entry.status === 'UNPAID' && !split;
         // The fee is the registration's event's bike hire price; its stock may be limited.
         const event = await eventForYear(reg.eventYear);
         if (await bikesLeft(event) === 0) return res.status(409).json({ error: BIKES_SOLD_OUT });
@@ -204,15 +219,23 @@ meRouter.post('/bike-hire/:id/pay', async (req: UserRequest, res, next) => {
         }
 
         const target = { purpose: 'BIKE_HIRE' as const, bikeHireId: bikeHire.id, registrationId: bikeHire.registrationId };
-        if (await beginAttempt(target) === 'busy') {
-            return res.status(409).json({ error: { code: 'PAYMENT_IN_PROGRESS', message: 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.' } });
+        const attempt = await beginAttempt(target, bikeHire.amount, phoneNumber);
+        if (attempt.state === 'busy') {
+            return res.status(409).json({ error: { code: 'PAYMENT_IN_PROGRESS', message: 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.', details: { retryAfterSeconds: attempt.retryAfterSeconds } } });
         }
-        const result = await paymentGateway.initiateStkPush({ registrationId: bikeHire.registrationId, amount: bikeHire.amount, phoneNumber });
+        if (attempt.state === 'paid') {
+            return res.status(400).json({ error: { code: 'ALREADY_PAID', message: 'This bike hire is already paid.' } });
+        }
+        const result = await paymentGateway.initiateStkPush({ registrationId: bikeHire.registrationId, amount: bikeHire.amount, phoneNumber }).catch(async (err) => {
+            await attemptRefused(attempt.paymentId, (err as Error).message || 'Payment initiation failed');
+            throw err;
+        });
         if (!result.success || !result.transactionReference) {
+            await attemptRefused(attempt.paymentId, result.message || 'STK push rejected');
             return res.status(502).json({ error: { code: 'PAYMENT_FAILED', message: result.message || 'Failed to trigger M-Pesa prompt.' } });
         }
+        await attemptSent(attempt.paymentId, result.transactionReference);
         await prisma.bikeHire.update({ where: { id: bikeHire.id }, data: { checkoutRequestId: result.transactionReference } });
-        await recordAttempt(target, result.transactionReference, bikeHire.amount, phoneNumber);
         res.json({ success: true, transactionReference: result.transactionReference, message: result.message });
     } catch (err) {
         next(err);
@@ -334,6 +357,28 @@ meRouter.patch('/riders/:id', async (req: UserRequest, res, next) => {
         let requoted: { from: unknown; to: unknown } | null = null;
 
         const entryUpdate: Prisma.RegistrationGroupUpdateInput = {};
+        // A saved draft is re-priced the way every draft change is (refreshDraft): the military,
+        // family and team rules apply, and it waits while a prompt is out.
+        const draft = entry?.draftKey && entry.status === 'UNPAID' ? entry : null;
+        if (draft) {
+            if ('dob' in update) update.dobDate = parseDob(update.dob as string);
+            try {
+                await withDraftById(draft.id, await eventForYear(draft.eventYear), tx =>
+                    tx.registration.update({ where: { id: reg.id }, data: update as Prisma.RegistrationUncheckedUpdateInput }));
+            } catch (err) {
+                if (err instanceof DraftError) return res.status(err.status).json({ error: { code: err.code, message: err.message } });
+                throw err;
+            }
+            await syncRiderModel([reg.id]);
+            const after = await prisma.registrationGroup.findUniqueOrThrow({ where: { id: draft.id } });
+            const updated = await prisma.registration.findUniqueOrThrow({ where: { id: reg.id }, omit: OLD_RIDER_COLUMNS, include: { bikeHire: true } });
+            const changed = amountDue(after) !== amountDue(draft);
+            await writeAccountAudit({
+                account: req.account!, action: 'account:update-rider', entityId: reg.id, ip: req.ip ?? null,
+                details: { changes: diff, status: reg.status, ...(changed ? { requoted: { from: amountDue(draft), to: amountDue(after) } } : {}) },
+            });
+            return res.json({ rider: riderView(updated), requoted: changed, totalAmount: updated.amountKes ?? 0 });
+        }
         if (entry?.type === 'individual' && 'dob' in diff && !PAID_STATUSES.includes(entry.status)) {
             const after = { ...reg, ...update } as typeof reg;
             const riderDetails = {

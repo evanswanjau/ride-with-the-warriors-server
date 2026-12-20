@@ -165,4 +165,19 @@ describe('live database guard', () => {
         expect(checkConfig({ ...prodBase, DATABASE_URL: live }).errors).toEqual([]);
         expect(() => assertNotLiveDatabase({ APP_ENV: 'local', DATABASE_URL: dev })).not.toThrow();
     });
+
+    it('refuses DIRECT_URL (database updates) on the live database outside production', () => {
+        expect(checkConfig({ ...prodBase, APP_ENV: 'uat', DIRECT_URL: live }).errors.join()).toMatch(/DIRECT_URL points at the live database/);
+        expect(checkConfig({ ...prodBase, DIRECT_URL: live }).errors).toEqual([]);
+    });
+});
+
+describe('database connection', () => {
+    const pooler = (port: number) => `postgresql://postgres.abcdefgh:pw@aws-1-eu-central-1.pooler.supabase.com:${port}/postgres`;
+
+    it('warns on Vercel when the app uses the session pooler instead of the transaction pooler', () => {
+        expect(checkConfig({ ...prodBase, VERCEL: '1', DATABASE_URL: pooler(5432) }).warnings.join()).toMatch(/transaction pooler/);
+        expect(checkConfig({ ...prodBase, VERCEL: '1', DATABASE_URL: pooler(6543) }).warnings.join()).not.toMatch(/transaction pooler/);
+        expect(checkConfig({ ...prodBase, DATABASE_URL: pooler(5432) }).warnings.join()).not.toMatch(/transaction pooler/);
+    });
 });

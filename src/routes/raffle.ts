@@ -2,8 +2,8 @@ import { Router } from 'express';
 import { randomUUID } from 'crypto';
 import { prisma } from '../storage/prisma.js';
 import { paymentGateway } from '../services/paymentGateway.js';
-import { beginAttempt, recordAttempt } from '../services/payments.js';
-import { raffleRateLimiter } from '../middleware/rateLimit.js';
+import { attemptRefused, attemptSent, beginAttempt, type Attempt } from '../services/payments.js';
+import { raffleIpLimiter, raffleLimiter } from '../middleware/rateLimit.js';
 import { assignTicketNumbers } from '../services/numbering.js';
 import { requireUser, UserRequest } from '../middleware/userAuth.js';
 import { currentEvent, eventForYear, raffleOpen } from '../services/events.js';
@@ -28,7 +28,7 @@ async function ticketsTotal(ticketIds: string[]): Promise<number> {
 // see services/numbering.ts. Unpaid tickets only have a UUID id.
 
 // ─── POST / — Create raffle ticket(s) (UNPAID) ──────────────────────────────────
-raffleRouter.post('/', requireUser, raffleRateLimiter, async (req: UserRequest, res) => {
+raffleRouter.post('/', raffleIpLimiter, requireUser, raffleLimiter, async (req: UserRequest, res) => {
   try {
     // Tickets are always for the current (newest) event, at its price.
     const event = await currentEvent();
@@ -118,34 +118,39 @@ raffleRouter.post('/pay/stk-push', requireUser, async (req: UserRequest, res) =>
     return res.status(400).json({ error: { code: 'VALIDATION', message: 'ticketIds (array) and phoneNumber are required' } });
   }
 
-  // Every ticket must be this account's and still unpaid.
-  const owned = await prisma.raffleTicket.count({ where: { id: { in: ticketIds }, accountId: req.account!.id, status: 'UNPAID' } });
-  if (owned !== new Set(ticketIds).size) {
-    return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Unpaid tickets not found' } });
-  }
-
-  const totalAmount = await ticketsTotal(ticketIds);
-
-  // ── SIMULATION MODE ──────────────────────────────────────────────────────────
-  if (process.env.PAYMENT_MODE === 'simulate') {
-    console.log(`[Raffle STK SIM] Simulating payment for ${ticketIds.length} ticket(s) — KES ${totalAmount}`);
-    await new Promise(r => setTimeout(r, 800));
-    const simRef = `SIM-${Date.now()}`;
-    await prisma.raffleTicket.updateMany({
-      where: { id: { in: ticketIds } },
-      data: { status: 'PAID', checkoutRequestId: simRef, paymentFailed: false, mpesaCode: simRef },
-    });
-    await assignTicketNumbers(ticketIds);
-    return res.json({ success: true, transactionReference: simRef, message: 'Payment simulated successfully.' });
-  }
-  // ─────────────────────────────────────────────────────────────────────────────
-
-  const target = { purpose: 'RAFFLE' as const, raffleTicketIds: ticketIds as string[] };
-  if (await beginAttempt(target) === 'busy') {
-    return res.status(409).json({ error: { code: 'PAYMENT_IN_PROGRESS', message: 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.' } });
-  }
-
+  let attempt: Attempt | undefined;
   try {
+    // Every ticket must be this account's and still unpaid.
+    const owned = await prisma.raffleTicket.count({ where: { id: { in: ticketIds }, accountId: req.account!.id, status: 'UNPAID' } });
+    if (owned !== new Set(ticketIds).size) {
+      return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Unpaid tickets not found' } });
+    }
+
+    const totalAmount = await ticketsTotal(ticketIds);
+
+    // ── SIMULATION MODE ──────────────────────────────────────────────────────────
+    if (process.env.PAYMENT_MODE === 'simulate') {
+      console.log(`[Raffle STK SIM] Simulating payment for ${ticketIds.length} ticket(s) — KES ${totalAmount}`);
+      await new Promise(r => setTimeout(r, 800));
+      const simRef = `SIM-${Date.now()}`;
+      await prisma.raffleTicket.updateMany({
+        where: { id: { in: ticketIds } },
+        data: { status: 'PAID', checkoutRequestId: simRef, paymentFailed: false, mpesaCode: simRef },
+      });
+      await assignTicketNumbers(ticketIds);
+      return res.json({ success: true, transactionReference: simRef, message: 'Payment simulated successfully.' });
+    }
+    // ─────────────────────────────────────────────────────────────────────────────
+
+    const target = { purpose: 'RAFFLE' as const, raffleTicketIds: ticketIds as string[] };
+    attempt = await beginAttempt(target, totalAmount, phoneNumber);
+    if (attempt.state === 'busy') {
+      return res.status(409).json({ error: { code: 'PAYMENT_IN_PROGRESS', message: 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.', details: { retryAfterSeconds: attempt.retryAfterSeconds } } });
+    }
+    if (attempt.state === 'paid') {
+      return res.status(400).json({ error: { code: 'ALREADY_PAID', message: 'These tickets are paid. The confirmation is on its way.' } });
+    }
+
     const result = await paymentGateway.initiateStkPush({
       registrationId: ticketIds[0],
       amount: totalAmount,
@@ -155,7 +160,7 @@ raffleRouter.post('/pay/stk-push', requireUser, async (req: UserRequest, res) =>
 
     if (result.success && result.transactionReference) {
       const ref = result.transactionReference;
-      await recordAttempt(target, ref, totalAmount, phoneNumber);
+      await attemptSent(attempt.paymentId, ref);
       return res.json({
         success: true,
         transactionReference: ref,
@@ -163,12 +168,14 @@ raffleRouter.post('/pay/stk-push', requireUser, async (req: UserRequest, res) =>
       });
     } else {
       console.error('[Raffle STK Push] Failed:', result);
+      await attemptRefused(attempt.paymentId, result.message || 'STK push rejected');
       return res.status(500).json({
         error: { code: 'PAYMENT_FAILED', message: result.message || 'Failed to trigger M-Pesa prompt.' },
       });
     }
   } catch (err) {
     console.error('[Raffle STK Push] Error:', err);
+    if (attempt?.state === 'ok') await attemptRefused(attempt.paymentId, (err as Error).message || 'Payment initiation failed');
     return res.status(500).json({ error: { code: 'INTERNAL', message: (err as Error).message || 'Payment initiation failed' } });
   }
 });

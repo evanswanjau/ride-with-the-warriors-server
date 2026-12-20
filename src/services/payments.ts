@@ -8,6 +8,7 @@
  *   attempt was already marked FAILED or EXPIRED). A failure only settles a PENDING one.
  *   Both use a conditional update, so a repeated or late callback changes nothing and
  *   confirmations go out exactly once.
+ * - The row is written before the gateway is asked, under a lock on the item (beginAttempt).
  * - Only one prompt per item may be in flight: a new prompt is refused while a PENDING
  *   attempt is younger than IN_FLIGHT_MS. Older PENDING attempts are marked EXPIRED
  *   when a new prompt starts (a late success still pays them).
@@ -23,6 +24,7 @@
 import type { Payment, Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
 import { applyFailure, applySuccess } from './paymentEffects.js';
+import { sendRightAway } from './outbox.js';
 
 export type PaymentPurpose = 'REGISTRATION' | 'RAFFLE' | 'DONATION' | 'BIKE_HIRE';
 
@@ -33,17 +35,20 @@ export const RAFFLE_TICKET_PRICE = 1000;
 /**
  * Which item(s) a payment is for; used to find other attempts for the same item. A
  * registration payment pays its whole entry (entryId); registrationId is the rider row it was
- * started from (kept on the Payment for older reports).
+ * started from (kept on the Payment for older reports). `riderShare`: a team split payment that
+ * pays registrationId's share only (services/registrations/splitPayment.ts).
  */
 export type PaymentTarget =
-    | { purpose: 'REGISTRATION'; entryId: string; registrationId: string }
+    | { purpose: 'REGISTRATION'; entryId: string; registrationId: string; riderShare?: boolean }
     | { purpose: 'RAFFLE'; raffleTicketIds: string[] }
     | { purpose: 'DONATION'; donationId: string }
     | { purpose: 'BIKE_HIRE'; bikeHireId: string; registrationId: string };
 
 function attemptsWhere(target: PaymentTarget): Prisma.PaymentWhereInput {
     switch (target.purpose) {
-        case 'REGISTRATION': return { registrationGroupId: target.entryId, bikeHireId: null, donationId: null };
+        case 'REGISTRATION': return target.riderShare
+            ? { registrationId: target.registrationId, riderShare: true }
+            : { registrationGroupId: target.entryId, bikeHireId: null, donationId: null, riderShare: false };
         case 'RAFFLE': return { raffleTicketIds: { hasSome: target.raffleTicketIds } };
         case 'DONATION': return { donationId: target.donationId };
         case 'BIKE_HIRE': return { bikeHireId: target.bikeHireId };
@@ -51,28 +56,72 @@ function attemptsWhere(target: PaymentTarget): Prisma.PaymentWhereInput {
 }
 
 /**
- * Call before sending a prompt. Returns 'busy' when another prompt for this item is still
- * in flight; otherwise expires stale PENDING attempts and clears the item's failure flag.
+ * Holds the item(s) the payment is for until the transaction ends, so two requests for the same
+ * item are handled one after the other. Named locks, taken one by one in a fixed order, and not
+ * row locks: those deadlock with the updates that settle or clear several tickets at once.
  */
-export async function beginAttempt(target: PaymentTarget, now = new Date()): Promise<'ok' | 'busy'> {
-    const where = attemptsWhere(target);
-    const recent = await prisma.payment.findFirst({
-        where: { ...where, status: 'PENDING', createdAt: { gt: new Date(now.getTime() - IN_FLIGHT_MS) } },
-    });
-    if (recent) return 'busy';
+async function lockItem(tx: Prisma.TransactionClient, target: PaymentTarget) {
+    const items = target.purpose === 'REGISTRATION' ? [target.riderShare ? target.registrationId : target.entryId]
+        : target.purpose === 'RAFFLE' ? [...new Set(target.raffleTicketIds)].sort()
+        : [target.purpose === 'DONATION' ? target.donationId : target.bikeHireId];
+    for (const id of items) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`payment:${id}`}, 0))`;
+    }
+}
 
-    await prisma.payment.updateMany({
-        where: { ...where, status: 'PENDING' },
-        data: { status: 'EXPIRED', failureReason: 'Superseded by a new prompt' },
+export type Attempt =
+    | { state: 'ok'; paymentId: string }
+    /** Another prompt for this item is still in flight, for `retryAfterSeconds` more. */
+    | { state: 'busy'; retryAfterSeconds: number }
+    /** The item was paid while this request was on its way. */
+    | { state: 'paid' };
+
+/** Seconds until a prompt sent at `sentAt` no longer blocks a new one. */
+export const inFlightFor = (sentAt: Date, now = new Date()) => Math.max(1, Math.ceil((sentAt.getTime() + IN_FLIGHT_MS - now.getTime()) / 1000));
+
+/**
+ * Call before sending a prompt. Records the PENDING attempt first, under a lock on the item: the
+ * gateway takes seconds to answer, and a second request in that time must find this one and not
+ * ask for the money again. Follow with attemptSent or attemptRefused.
+ */
+export async function beginAttempt(target: PaymentTarget, amount: number, phone: string, now = new Date()): Promise<Attempt> {
+    const where = attemptsWhere(target);
+    const attempt = await prisma.$transaction(async (tx): Promise<Attempt> => {
+        await lockItem(tx, target);
+        if (await tx.payment.count({ where: { ...where, status: 'PAID' } })) return { state: 'paid' };
+        const recent = await tx.payment.findFirst({
+            where: { ...where, status: 'PENDING', createdAt: { gt: new Date(now.getTime() - IN_FLIGHT_MS) } },
+            orderBy: { createdAt: 'desc' },
+        });
+        if (recent) return { state: 'busy', retryAfterSeconds: inFlightFor(recent.createdAt, now) };
+        await tx.payment.updateMany({
+            where: { ...where, status: 'PENDING' },
+            data: { status: 'EXPIRED', failureReason: 'Superseded by a new prompt' },
+        });
+        return { state: 'ok', paymentId: (await recordAttempt(target, null, amount, phone, tx)).id };
     });
-    await clearFailure(target);
-    return 'ok';
+    if (attempt.state === 'ok') await clearFailure(target);
+    return attempt;
+}
+
+/** The gateway accepted the prompt: its reference is what the callback is matched on. */
+export async function attemptSent(paymentId: string, ref: string): Promise<void> {
+    await prisma.payment.update({ where: { id: paymentId }, data: { checkoutRequestId: ref } });
+}
+
+/** The gateway refused the prompt (or could not be asked), so a new one may be sent at once. */
+export async function attemptRefused(paymentId: string, reason: string): Promise<void> {
+    await prisma.payment.updateMany({
+        where: { id: paymentId, status: 'PENDING', checkoutRequestId: null },
+        data: { status: 'FAILED', failureReason: reason.slice(0, 500) },
+    }).catch(err => console.error('[Payments] Could not mark the attempt failed:', err));
 }
 
 /** A new prompt is on its way: the payment page must not show the previous failure. */
 async function clearFailure(target: PaymentTarget) {
     switch (target.purpose) {
         case 'REGISTRATION':
+            if (target.riderShare) return; // a rider's own attempt: the page reads its Payment
             await prisma.registrationGroup.updateMany({
                 where: { id: target.entryId, OR: [{ paymentFailed: true }, { paymentFailureReason: { not: null } }] },
                 data: { paymentFailed: false, paymentFailureReason: null },
@@ -95,9 +144,9 @@ async function clearFailure(target: PaymentTarget) {
     }
 }
 
-/** Records the PENDING ledger row for a prompt the gateway accepted. */
-export function recordAttempt(target: PaymentTarget, ref: string, amount: number, phone: string) {
-    return prisma.payment.create({
+/** The PENDING ledger row for a prompt; `ref` is null until the gateway has accepted it. */
+export function recordAttempt(target: PaymentTarget, ref: string | null, amount: number, phone: string, client: Pick<Prisma.TransactionClient, 'payment'> = prisma) {
+    return client.payment.create({
         data: {
             purpose: target.purpose,
             checkoutRequestId: ref,
@@ -106,6 +155,7 @@ export function recordAttempt(target: PaymentTarget, ref: string, amount: number
             status: 'PENDING',
             registrationId: 'registrationId' in target ? target.registrationId : null,
             registrationGroupId: target.purpose === 'REGISTRATION' ? target.entryId : null,
+            riderShare: target.purpose === 'REGISTRATION' && !!target.riderShare,
             raffleTicketIds: target.purpose === 'RAFFLE' ? target.raffleTicketIds : [],
             donationId: target.purpose === 'DONATION' ? target.donationId : null,
             bikeHireId: target.purpose === 'BIKE_HIRE' ? target.bikeHireId : null,
@@ -223,7 +273,7 @@ async function legacyPayment(ref: string): Promise<Payment | null> {
 /** Is this the newest attempt for its item? Only the newest may flag the item as failed. */
 async function isNewestAttempt(p: Payment, purpose: PaymentPurpose): Promise<boolean> {
     const target: PaymentTarget | null =
-        purpose === 'REGISTRATION' && p.registrationGroupId ? { purpose, entryId: p.registrationGroupId, registrationId: p.registrationId ?? '' }
+        purpose === 'REGISTRATION' && p.registrationGroupId ? { purpose, entryId: p.registrationGroupId, registrationId: p.registrationId ?? '', riderShare: p.riderShare }
             : purpose === 'RAFFLE' ? { purpose, raffleTicketIds: p.raffleTicketIds }
                 : purpose === 'DONATION' && p.donationId ? { purpose, donationId: p.donationId }
                     : purpose === 'BIKE_HIRE' && p.bikeHireId && p.registrationId ? { purpose, bikeHireId: p.bikeHireId, registrationId: p.registrationId }
@@ -259,11 +309,16 @@ export async function settlePayment(o: PaymentOutcome): Promise<SettleResult> {
         },
     });
     if (moved.count === 0) {
+        // A repeated success runs the effects again. Each step is conditional (only an UNPAID entry
+        // is paid, a numbered rider keeps the bib, confirmations are de-duplicated), so this does
+        // nothing when they ran, and finishes them when the first callback failed half way.
+        if (o.success && payment.status === 'PAID') await sendRightAway(() => applySuccess(payment, purpose, receipt, { repeat: true }));
         console.log(`[Payments] ${o.ref}: already ${payment.status}; ${o.success ? 'success' : 'failure'} callback ignored`);
         return 'ignored';
     }
 
-    if (o.success) await applySuccess(payment, purpose, receipt);
+    // Confirmations go out now, not on the next outbox run (which may be a day away on Vercel).
+    if (o.success) await sendRightAway(() => applySuccess(payment, purpose, receipt));
     else if (purpose && await isNewestAttempt(payment, purpose)) await applyFailure(payment, purpose, o.reason ?? 'Payment was not completed.');
     return 'settled';
 }
@@ -325,7 +380,7 @@ export async function resolveFlaggedPayment(
         where: { paymentId, resolvedAt: null },
         data: { resolvedAt: new Date(), resolvedBy: by, resolution: action === 'accept' ? 'ACCEPTED' : 'REJECTED', note: note ?? null },
     });
-    if (action === 'accept') await applySuccess(payment, purposeOf(payment), receipt);
+    if (action === 'accept') await sendRightAway(() => applySuccess(payment, purposeOf(payment), receipt));
     return 'resolved';
 }
 
@@ -336,4 +391,43 @@ export async function expireStalePayments(now = new Date()): Promise<number> {
         data: { status: 'EXPIRED', failureReason: 'No answer from M-Pesa' },
     });
     return count;
+}
+
+/** Only recent cases are finished on their own; older ones go through `npm run repair:paid`. */
+const FINISH_WITHIN_MS = 48 * 3600_000;
+
+/**
+ * Finishes entries whose registration payment is PAID while the entry is still UNPAID: a settle
+ * that stopped half way (a function stopped, a transaction aborted) and no repeated callback came.
+ * The same effects as a repeated success callback, so it is safe to run every minute.
+ */
+export async function finishPaidEntries(now = new Date()): Promise<number> {
+    const recent = {
+        status: 'PAID' as const,
+        createdAt: { gt: new Date(now.getTime() - FINISH_WITHIN_MS) },
+        // Leaves a callback that is settling right now alone.
+        updatedAt: { lt: new Date(now.getTime() - 60_000) },
+    };
+    const entries = await prisma.payment.findMany({
+        where: { ...recent, riderShare: false, registrationGroupId: { not: null }, registrationGroup: { status: 'UNPAID' } },
+        orderBy: { createdAt: 'asc' },
+        take: 20,
+    });
+    // Team split payment: a rider's share PAID while the rider is still UNPAID.
+    const shares = await prisma.payment.findMany({ where: { ...recent, riderShare: true, registrationId: { not: null } }, orderBy: { createdAt: 'asc' } });
+    const unpaid = new Set((await prisma.registration.findMany({
+        where: { id: { in: shares.map(p => p.registrationId!) }, status: 'UNPAID' }, select: { id: true },
+    })).map(r => r.id));
+    const stuck = [...entries, ...shares.filter(p => unpaid.has(p.registrationId!)).slice(0, 20)];
+    let finished = 0;
+    for (const p of stuck) {
+        try {
+            await sendRightAway(() => applySuccess(p, 'REGISTRATION', p.mpesaReceiptNumber, { repeat: true }));
+            finished++;
+        } catch (err) {
+            console.error(`[Payments] Could not finish paid entry for payment ${p.id}:`, err);
+        }
+    }
+    if (finished) console.warn(`[Payments] Finished ${finished} paid entries that were left unpaid`);
+    return finished;
 }

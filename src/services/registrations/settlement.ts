@@ -5,7 +5,7 @@
  * outbox, and a paid bike hire stays paid.
  */
 import { prisma } from '../../storage/prisma.js';
-import { assignBibs } from '../numbering.js';
+import { assignBibsIn, lockBibs, LOCKED_TX } from '../numbering.js';
 import { sendConfirmationEmail } from '../emailService.js';
 import { paidRiders } from '../riderCap.js';
 
@@ -18,40 +18,13 @@ async function warnOverCap(eventYear: number | undefined) {
     if (paid > event.riderCap) console.warn(`[RiderCap] ${eventYear} has ${paid} paid riders, over its cap of ${event.riderCap}`);
 }
 
-/**
- * Marks an UNPAID entry and its riders PAID (when `pay` is given: a successful payment), then
- * numbers and confirms it. Returns false when the entry was not UNPAID to pay.
- */
-export async function settleEntryPaid(entryId: string, pay: { receipt?: string | null } | Record<string, never>): Promise<boolean> {
-    if ('receipt' in pay) {
-        const moved = await prisma.$transaction(async (tx) => {
-            const entry = await tx.registrationGroup.updateMany({
-                where: { id: entryId, status: 'UNPAID' },
-                // A paid draft is no longer the account's draft (services/registrations/drafts.ts).
-                data: { status: 'PAID', paymentFailed: false, paymentFailureReason: null, draftKey: null },
-            });
-            if (entry.count === 0) return false;
-            await tx.registration.updateMany({ where: { registrationGroupId: entryId, status: 'UNPAID' }, data: { status: 'PAID' } });
-            if (pay.receipt) {
-                const first = await tx.registration.findFirst({
-                    where: { registrationGroupId: entryId },
-                    orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }],
-                    select: { id: true },
-                });
-                if (first) await tx.registration.update({ where: { id: first.id }, data: { mpesaCode: pay.receipt } });
-            }
-            return true;
-        });
-        if (!moved) return false;
-    }
+type NumberedRider = Awaited<ReturnType<typeof assignBibsIn>>[number];
 
-    const anchor = await prisma.registration.findFirst({ where: { registrationGroupId: entryId }, select: { id: true } });
-    if (!anchor) return false;
-    const riders = await assignBibs(anchor.id);
-    await warnOverCap(riders[0]?.eventYear);
-    const entry = await prisma.registrationGroup.findUniqueOrThrow({ where: { id: entryId }, select: { circuitId: true, teamName: true } });
-
-    await Promise.allSettled(riders.filter(r => r.email && r.status !== 'CANCELLED').map(r =>
+/** A confirmation email to each listed rider with an email (de-duplicated by the outbox). */
+async function confirmRiders(entryId: string, riders: NumberedRider[]) {
+    const entry = await prisma.registrationGroup.findUniqueOrThrow({ where: { id: entryId }, select: { circuitId: true, teamName: true, type: true } });
+    const family = entry.type === 'family' ? riders.filter(r => r.status !== 'CANCELLED').map(r => ({ name: `${r.firstName} ${r.lastName}`, bibNumber: r.bibNumber })) : undefined;
+    await Promise.allSettled(riders.filter(r => r.email && r.status !== 'CANCELLED' && r.status !== 'UNPAID').map(r =>
         sendConfirmationEmail({
             id: r.id,
             bibNumber: r.bibNumber,
@@ -63,6 +36,7 @@ export async function settleEntryPaid(entryId: string, pay: { receipt?: string |
             status: r.status,
             category: r.category || undefined,
             teamName: entry.teamName || undefined,
+            family,
             gender: r.gender,
             dob: r.dob,
             idNumber: r.idNumber,
@@ -70,7 +44,81 @@ export async function settleEntryPaid(entryId: string, pay: { receipt?: string |
             emergencyContactName: r.emergencyContactName,
             emergencyPhone: r.emergencyPhone,
         }).catch(err => console.error(`[Email] Failed to send confirmation to ${r.id}:`, err))));
+}
 
+/**
+ * Team split payment: one rider's share is paid. The rider becomes PAID and gets their bib and
+ * confirmation; the entry becomes PAID once no rider is left unpaid. Same lock order as
+ * settleEntryPaid. Returns the rider, or null when they were not UNPAID.
+ */
+export async function settleRiderPaid(riderId: string, receipt: string | null): Promise<NumberedRider | null> {
+    const done = await prisma.$transaction(async (tx) => {
+        const row = await tx.registration.findUnique({ where: { id: riderId }, select: { eventYear: true, registrationGroupId: true } });
+        if (!row?.registrationGroupId) return null;
+        await lockBibs(tx, row.eventYear);
+        const moved = await tx.registration.updateMany({
+            where: { id: riderId, status: 'UNPAID' },
+            // The pay link stays: its page shows the paid share and the bib.
+            data: { status: 'PAID', placeHeldUntil: null, ...(receipt ? { mpesaCode: receipt } : {}) },
+        });
+        if (moved.count === 0) return null;
+        const left = await tx.registration.count({ where: { registrationGroupId: row.registrationGroupId, status: 'UNPAID' } });
+        if (left === 0) {
+            await tx.registrationGroup.updateMany({
+                where: { id: row.registrationGroupId, status: 'UNPAID' },
+                data: { status: 'PAID', paymentFailed: false, paymentFailureReason: null, draftKey: null, placeHeldUntil: null },
+            });
+        }
+        const riders = await assignBibsIn(tx, riderId);
+        return { entryId: row.registrationGroupId, rider: riders.find(r => r.id === riderId)!, whole: left === 0 };
+    }, LOCKED_TX);
+    if (!done) return null;
+    // The hire bike is part of its own rider's share (splitPayment.fixTeam).
+    await prisma.bikeHire.updateMany({ where: { registrationId: riderId, status: 'PENDING' }, data: { status: 'PAID' } });
+    if (done.whole) {
+        await prisma.waitlistEntry.updateMany({ where: { entryId: done.entryId, status: 'WAITING' }, data: { status: 'PAID' } });
+    }
+    await warnOverCap(done.rider.eventYear);
+    await confirmRiders(done.entryId, [done.rider]);
+    return done.rider;
+}
+
+/**
+ * Marks an UNPAID entry and its riders PAID (when `pay` is given: a successful payment), then
+ * numbers and confirms it. Returns false when the entry was not UNPAID to pay.
+ */
+export async function settleEntryPaid(entryId: string, pay: { receipt?: string | null } | Record<string, never>): Promise<boolean> {
+    // Paid and numbered in one transaction: a rider is never left paid without a bib when the
+    // numbering fails (a payment callback that errors is retried and settles it then).
+    const riders = await prisma.$transaction(async (tx) => {
+        // The year's bib lock first, then the entry row: the same order as a payment prompt
+        // (riderCap.holdPlaces), so a settle and a second "Pay" on the same entry cannot deadlock.
+        const year = await tx.registrationGroup.findUnique({ where: { id: entryId }, select: { eventYear: true } });
+        if (!year) return null;
+        await lockBibs(tx, year.eventYear);
+        if ('receipt' in pay) {
+            const entry = await tx.registrationGroup.updateMany({
+                where: { id: entryId, status: 'UNPAID' },
+                // A paid draft is no longer the account's draft (services/registrations/drafts.ts).
+                data: { status: 'PAID', paymentFailed: false, paymentFailureReason: null, draftKey: null, placeHeldUntil: null },
+            });
+            if (entry.count === 0) return null;
+            await tx.registration.updateMany({ where: { registrationGroupId: entryId, status: 'UNPAID' }, data: { status: 'PAID' } });
+            if (pay.receipt) {
+                const first = await tx.registration.findFirst({
+                    where: { registrationGroupId: entryId },
+                    orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }],
+                    select: { id: true },
+                });
+                if (first) await tx.registration.update({ where: { id: first.id }, data: { mpesaCode: pay.receipt } });
+            }
+        }
+        const anchor = await tx.registration.findFirst({ where: { registrationGroupId: entryId }, select: { id: true } });
+        return anchor ? assignBibsIn(tx, anchor.id) : null;
+    }, LOCKED_TX);
+    if (!riders) return false;
+    await warnOverCap(riders[0]?.eventYear);
+    await confirmRiders(entryId, riders);
     await prisma.bikeHire.updateMany({ where: { registration: { registrationGroupId: entryId }, status: 'PENDING' }, data: { status: 'PAID' } });
     // Paid after all (places freed up): no longer on the waitlist (services/registrations/waitlist.ts).
     await prisma.waitlistEntry.updateMany({ where: { entryId, status: 'WAITING' }, data: { status: 'PAID' } });

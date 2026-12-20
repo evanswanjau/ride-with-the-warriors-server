@@ -9,9 +9,13 @@ const LOGO_PATH = path.join(__dirname, '../assets/logo.png');
 const FONT_BOLD = path.join(__dirname, '../assets/BarlowCondensed-Bold.ttf');
 const FONT_EXTRABOLD = path.join(__dirname, '../assets/BarlowCondensed-ExtraBold.ttf');
 
-// ── Event constants ───────────────────────────────────────────────────────────
-const EVENT_NAME = 'Ride With The Warriors 2026';
-const DRAW_DATE = '05 JUL 2026';
+/** The ride the tickets are for; the raffle is drawn on ride day. */
+export type TicketRide = { year: number; name: string; date: Date | null };
+
+/** "09 MAY 2027" */
+const drawDate = (date: Date | null) => (date
+    ? `${String(date.getUTCDate()).padStart(2, '0')} ${date.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' }).toUpperCase()} ${date.getUTCFullYear()}`
+    : 'RIDE DAY');
 
 // ── Unit helpers ──────────────────────────────────────────────────────────────
 const mm = (val: number) => val * 2.83465;  // mm → pt
@@ -32,7 +36,7 @@ export interface RaffleTicketForPdf {
 }
 
 // ── Main export ───────────────────────────────────────────────────────────────
-export function generateRaffleTicketPdf(tickets: RaffleTicketForPdf[]): Promise<Buffer> {
+export function generateRaffleTicketPdf(tickets: RaffleTicketForPdf[], ride: TicketRide): Promise<Buffer> {
     return new Promise((resolve, reject) => {
         const chunks: Buffer[] = [];
 
@@ -40,7 +44,7 @@ export function generateRaffleTicketPdf(tickets: RaffleTicketForPdf[]): Promise<
             size: 'A4',
             margin: 0,
             info: {
-                Title: `${EVENT_NAME} – Raffle Tickets`,
+                Title: `${ride.name} – Raffle Tickets`,
                 Author: 'Ride With The Warriors',
             },
         });
@@ -64,7 +68,7 @@ export function generateRaffleTicketPdf(tickets: RaffleTicketForPdf[]): Promise<
             const x = PAGE_MARGIN + col * TICKET_W;
             const y = PAGE_MARGIN + row * TICKET_H;
 
-            renderTicket(doc, ticket, x, y, TICKET_W);
+            renderTicket(doc, ticket, ride, x, y, TICKET_W);
         });
 
         doc.end();
@@ -75,6 +79,7 @@ export function generateRaffleTicketPdf(tickets: RaffleTicketForPdf[]): Promise<
 function renderTicket(
     doc: PDFKit.PDFDocument,
     ticket: RaffleTicketForPdf,
+    ride: TicketRide,
     x: number,
     y: number,
     w: number,
@@ -160,21 +165,21 @@ function renderTicket(
     const tagH = mm(4);
     const tagW = mm(26);  // ~74px
 
-    // Black "OFFICIAL ENTRY 2026" pill
+    // Black "OFFICIAL ENTRY 2027" pill
     doc.rect(x + PAD, footerY, tagW, tagH).fill('#000000');
 
     doc.font('Barlow-ExtraBold')
         .fontSize(px(9))
         .fillColor('#ffffff')
-        .text('OFFICIAL ENTRY 2026', x + PAD + mm(1.5), footerY + mm(0.9), {
+        .text(`OFFICIAL ENTRY ${ride.year}`, x + PAD + mm(1.5), footerY + mm(0.9), {
             lineBreak: false,
         });
 
-    // "DRAW DATE: 05 JUL 2026" — right-aligned
+    // "DRAW DATE: 09 MAY 2027" — right-aligned
     doc.font('Barlow-Bold')
         .fontSize(px(9))
         .fillColor('#000000')
-        .text(`DRAW DATE: ${DRAW_DATE}`, contentX, footerY + mm(0.9), {
+        .text(`DRAW DATE: ${drawDate(ride.date)}`, contentX, footerY + mm(0.9), {
             width: contentW,
             align: 'right',
             lineBreak: false,

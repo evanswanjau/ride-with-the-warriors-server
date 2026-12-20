@@ -12,12 +12,17 @@
  * - dedupeKey is unique: queuing the same key twice keeps the first row and sends once.
  *   Use a stable key for anything a retry or a duplicate callback could trigger again
  *   (e.g. "sms:payment-confirmed:<paymentId>").
+ * - sendRightAway(fn) runs fn and then sends, at once, the rows fn queued (payment
+ *   confirmations go out within seconds of the callback). Each row is claimed the same way
+ *   the worker claims it, so a row is never sent twice; one that fails stays in the queue
+ *   with the normal retry delays.
  * - sendNow() is for login codes: it sends at once (codes expire in 10 minutes) and
  *   records the row with a redacted payload, so the code is never stored.
  * - MESSAGING_DISABLED=true: rows are still written, but end as SUPPRESSED and nothing
  *   leaves the server.
  */
 import { randomUUID } from 'crypto';
+import { AsyncLocalStorage } from 'async_hooks';
 import type { Notification, Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
 import { messagingDisabled, logSuppressed } from '../utils/messaging.js';
@@ -30,7 +35,6 @@ export type EmailPayload = {
     from?: string; to: string | string[]; cc?: string | string[]; bcc?: string | string[]; replyTo?: string;
     subject?: string; text?: string; html?: string; attachments?: SerializedAttachment[];
 };
-export type SmsPayload = { message: string };
 
 /** Delay before attempt n+1, indexed by the number of attempts made so far minus one. */
 export const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 30 * 60_000, 2 * 3600_000];
@@ -100,6 +104,7 @@ export async function enqueue(input: EnqueueInput): Promise<EnqueueResult> {
             },
             select: { id: true },
         });
+        collecting.getStore()?.push(row.id);
         return { id: row.id, queued: true };
     } catch (err) {
         if (!isUniqueViolation(err)) throw err;
@@ -196,38 +201,101 @@ export async function processOutbox(opts: { limit?: number; budgetMs?: number; n
         });
         if (claim.count === 0) continue; // another worker took it
         result.claimed++;
-        const attempts = row.attempts + 1;
-
-        if (messagingDisabled(row.channel === 'EMAIL' ? 'email' : 'sms')) {
-            logSuppressed(row.channel === 'EMAIL' ? 'email' : 'sms', 1, row.template);
-            await prisma.notification.update({ where: { id: row.id }, data: { status: 'SUPPRESSED' } });
-            result.suppressed++;
-            continue;
-        }
-
-        try {
-            await deliver(row);
-            const done = await prisma.notification.update({ where: { id: row.id }, data: { status: 'SENT', sentAt: now(), lastError: null } });
-            result.sent++;
-            await hooks.onSettled?.(done, 'SENT').catch(e => console.error('[Outbox] onSettled hook failed:', errorText(e)));
-        } catch (err) {
-            const lastError = errorText(err);
-            if (attempts >= MAX_ATTEMPTS) {
-                const done = await prisma.notification.update({ where: { id: row.id }, data: { status: 'FAILED', lastError } });
-                result.failed++;
-                console.error(`[Outbox] Gave up on ${row.template} to ${mask(row.recipient)} after ${attempts} attempts: ${lastError}`);
-                await hooks.onSettled?.(done, 'FAILED', lastError).catch(e => console.error('[Outbox] onSettled hook failed:', errorText(e)));
-            } else {
-                await prisma.notification.update({
-                    where: { id: row.id },
-                    data: { status: 'PENDING', lastError, nextAttemptAt: new Date(now().getTime() + RETRY_DELAYS_MS[attempts - 1]) },
-                });
-                result.retried++;
-                console.warn(`[Outbox] ${row.template} to ${mask(row.recipient)} failed (attempt ${attempts}/${MAX_ATTEMPTS}), will retry: ${lastError}`);
-            }
-        }
+        result[await sendClaimed(row, now)]++;
     }
     return result;
+}
+
+type RowOutcome = 'sent' | 'retried' | 'failed' | 'suppressed';
+
+/** Longest wait for one message inside a request (sendRightAway); the worker waits as long as it takes. */
+export const SEND_TIMEOUT_MS = 8_000;
+
+class SendTimeout extends Error {}
+
+/**
+ * Delivers, giving up waiting after timeoutMs. A send that finishes after that (the provider took
+ * it after all) still marks the row SENT if the worker has not picked it up again.
+ */
+function deliverWithin(row: Notification, timeoutMs: number | undefined, now: () => Date): Promise<void> {
+    const sending = deliver(row);
+    if (!timeoutMs) return sending;
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new SendTimeout(`No answer from the provider within ${timeoutMs} ms`)), timeoutMs); });
+    return Promise.race([sending, late]).finally(() => clearTimeout(timer)).catch(async (err) => {
+        if (err instanceof SendTimeout) {
+            sending.then(
+                () => prisma.notification.updateMany({ where: { id: row.id, status: 'PENDING' }, data: { status: 'SENT', sentAt: now(), lastError: null } }),
+                () => undefined,
+            ).catch(() => undefined);
+        }
+        throw err;
+    });
+}
+
+/** Sends a row this worker has just claimed (PENDING -> SENDING) and records the outcome. */
+async function sendClaimed(row: Notification, now: () => Date, timeoutMs?: number): Promise<RowOutcome> {
+    const attempts = row.attempts + 1;
+    if (messagingDisabled(row.channel === 'EMAIL' ? 'email' : 'sms')) {
+        logSuppressed(row.channel === 'EMAIL' ? 'email' : 'sms', 1, row.template);
+        await prisma.notification.update({ where: { id: row.id }, data: { status: 'SUPPRESSED' } });
+        return 'suppressed';
+    }
+    try {
+        await deliverWithin(row, timeoutMs, now);
+        const done = await prisma.notification.update({ where: { id: row.id }, data: { status: 'SENT', sentAt: now(), lastError: null } });
+        await hooks.onSettled?.(done, 'SENT').catch(e => console.error('[Outbox] onSettled hook failed:', errorText(e)));
+        return 'sent';
+    } catch (err) {
+        const lastError = errorText(err);
+        if (attempts >= MAX_ATTEMPTS) {
+            const done = await prisma.notification.update({ where: { id: row.id }, data: { status: 'FAILED', lastError } });
+            console.error(`[Outbox] Gave up on ${row.template} to ${mask(row.recipient)} after ${attempts} attempts: ${lastError}`);
+            await hooks.onSettled?.(done, 'FAILED', lastError).catch(e => console.error('[Outbox] onSettled hook failed:', errorText(e)));
+            return 'failed';
+        }
+        await prisma.notification.update({
+            where: { id: row.id },
+            data: { status: 'PENDING', lastError, nextAttemptAt: new Date(now().getTime() + RETRY_DELAYS_MS[attempts - 1]) },
+        });
+        console.warn(`[Outbox] ${row.template} to ${mask(row.recipient)} failed (attempt ${attempts}/${MAX_ATTEMPTS}), will retry: ${lastError}`);
+        return 'retried';
+    }
+}
+
+/** Ids of rows queued inside sendRightAway(). */
+const collecting = new AsyncLocalStorage<string[]>();
+
+/**
+ * Runs fn, then sends the rows it queued straight away instead of waiting for the worker.
+ * Stops after budgetMs; anything left (or failed) is sent by the worker with the usual retries.
+ * A send problem never fails fn: the rows are already safely queued.
+ */
+export async function sendRightAway<T>(fn: () => Promise<T>, opts: { budgetMs?: number } = {}): Promise<T> {
+    const ids: string[] = [];
+    const value = await collecting.run(ids, fn);
+    if (ids.length) {
+        await sendQueued(ids, opts.budgetMs ?? 15_000).catch(err => console.error('[Outbox] immediate send failed; the worker will retry:', errorText(err)));
+    }
+    return value;
+}
+
+async function sendQueued(ids: string[], budgetMs: number) {
+    const started = Date.now();
+    const now = () => new Date();
+    const rows = await prisma.notification.findMany({ where: { id: { in: ids }, status: 'PENDING' }, orderBy: { createdAt: 'asc' } });
+    for (const row of rows) {
+        if (Date.now() - started > budgetMs) return;
+        if (row.nextAttemptAt > now()) continue; // queued for later on purpose (notBefore)
+        const claim = await prisma.notification.updateMany({
+            where: { id: row.id, status: 'PENDING' },
+            data: { status: 'SENDING', attempts: { increment: 1 } },
+        });
+        if (claim.count === 0) continue; // the worker took it
+        // Each send is bounded, so a slow provider sends the row back to the queue (PENDING, retried
+        // by the worker) instead of leaving it SENDING for STUCK_AFTER_MS if the function is stopped.
+        await sendClaimed(row, now, Math.max(1_000, Math.min(SEND_TIMEOUT_MS, budgetMs - (Date.now() - started))));
+    }
 }
 
 /**

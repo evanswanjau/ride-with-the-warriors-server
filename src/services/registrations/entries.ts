@@ -16,7 +16,8 @@ import { linkLegacyRow, syncRiderModel } from '../backfills/riderModel.js';
 import { entryTypeOf } from '../circuits.js';
 import { buildEntryDraft, dobDateOf } from './riderRows.js';
 import { settleEntryPaid } from './settlement.js';
-import { assertRoom } from '../riderCap.js';
+import { assertRoom, assertRoomWithHolds } from '../riderCap.js';
+import { LOCKED_TX } from '../numbering.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -59,7 +60,9 @@ export const entryCode = () => Math.random().toString(36).substring(2, 11).toUpp
 /** Removes the account's own UNPAID entries made by the old form (never ones with a payment in progress or made). */
 async function removeDrafts(tx: Tx, entryIds: string[]) {
     // A saved draft (draftKey) is kept: it is edited in place, never replaced.
-    const drafts = await tx.registrationGroup.findMany({ where: { id: { in: entryIds }, status: 'UNPAID', draftKey: null }, select: { id: true } });
+    const drafts = await tx.registrationGroup.findMany({ where: { id: { in: entryIds }, status: 'UNPAID', draftKey: null }, select: { id: true, splitStartedAt: true } });
+    // A team whose riders are paying one by one is never replaced.
+    if (drafts.some(d => d.splitStartedAt)) throw new RegistrationLockedError();
     const ids = drafts.map(d => d.id);
     if (ids.length === 0) return;
     const locked = await tx.payment.count({ where: { registrationGroupId: { in: ids }, status: { in: ['PENDING', 'PAID'] } } });
@@ -84,7 +87,10 @@ export async function createEntry(input: CreateEntryInput, replaceEntryIds: stri
 
     await prisma.$transaction(async (tx) => {
         // Refused once the event is full; an entry created paid must also fit.
-        await assertRoom(tx, { year: input.eventYear, riderCap: input.riderCap }, PAID_STATUSES.includes(input.status) ? draft.riders.length : 0);
+        // A paid one must also fit next to the places held by prompts that are out.
+        const event = { year: input.eventYear, riderCap: input.riderCap };
+        if (PAID_STATUSES.includes(input.status)) await assertRoomWithHolds(tx, event, entryId, draft.riders.length);
+        else await assertRoom(tx, event, 0);
         await removeDrafts(tx, replaceEntryIds);
         const circuit = await tx.eventCircuit.findUnique({ where: { eventYear_slug: { eventYear: input.eventYear, slug: input.circuitId } }, select: { id: true } });
         await tx.registrationGroup.create({
@@ -118,7 +124,7 @@ export async function createEntry(input: CreateEntryInput, replaceEntryIds: stri
         }
         // The riders' reusable profiles ("My riders") take these details.
         await syncRiderModel(ids, { tx, newEntry: true });
-    });
+    }, LOCKED_TX);
 
     if (PAID_STATUSES.includes(input.status)) await settleEntryPaid(entryId, {});
     return { entryId, registrationId: ids[0], status: input.status };

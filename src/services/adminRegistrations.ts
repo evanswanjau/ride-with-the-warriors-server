@@ -67,6 +67,7 @@ export async function moveRider(id: string, targetRiderId: string) {
     if (from.eventYear !== to.eventYear) throw refuse('MOVE_YEAR', 'Both entries must be for the same year.');
     if (from.circuitId !== to.circuitId) throw refuse('MOVE_CIRCUIT', 'Both entries must be on the same circuit.');
     if (from.status === 'CANCELLED' || to.status === 'CANCELLED' || rider.status === 'CANCELLED') throw refuse('MOVE_CANCELLED', 'Cancelled entries cannot take part in a move.');
+    if (from.splitStartedAt || to.splitStartedAt) throw refuse('MOVE_SPLIT', 'A team whose riders pay their own share cannot take part in a move.');
     if (PAID_STATUSES.includes(from.status) !== PAID_STATUSES.includes(to.status)) {
         throw refuse('MOVE_PAYMENT', 'Both entries must be paid, or both unpaid.');
     }
