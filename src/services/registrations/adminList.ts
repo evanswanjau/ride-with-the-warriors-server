@@ -90,6 +90,8 @@ function listWhere(q: ListQuery, now: Date, without?: Ticked | 'status'): Where 
     if (q.search) and.push(...searchWhere(String(q.search)));
 
     and.push(...createdWhere(q));
+    // ?bib=true: only riders who have a bib number, for the Bibs page and its PDF.
+    if (q.bib === 'true') and.push({ bibNumber: { not: null } });
 
     for (const key of Object.keys(TICKED) as Ticked[]) {
         const values = listOf(q[key]);
@@ -105,11 +107,13 @@ function listWhere(q: ListQuery, now: Date, without?: Ticked | 'status'): Where 
 
 export const registrationWhere = (q: ListQuery): Where => listWhere(q, new Date());
 
-/** ?sort=name | amount | registered with ?dir=asc | desc; newest first by default. A team stays together, captain first. */
+/** ?sort=name | amount | registered | bib | category with ?dir=asc | desc; newest first by default. A team stays together, captain first. */
 export function registrationOrder(q: ListQuery): Prisma.RegistrationOrderByWithRelationInput[] {
     const dir = q.dir === 'asc' || q.dir === 'desc' ? q.dir : undefined;
     const together: Prisma.RegistrationOrderByWithRelationInput[] = [{ registrationGroupId: 'asc' }, { position: { sort: 'asc', nulls: 'last' } }, { id: 'asc' }];
     if (q.sort === 'name') return [{ firstName: dir ?? 'asc' }, { lastName: dir ?? 'asc' }, { id: 'asc' }];
+    if (q.sort === 'bib') return [{ bibNumber: dir ?? 'asc' }, { id: 'asc' }];
+    if (q.sort === 'category') return [{ category: dir ?? 'asc' }, { bibNumber: 'asc' }, { id: 'asc' }];
     // The amount in the list: a team's or family's price sits on the rider who registered.
     if (q.sort === 'amount') return [{ totalAmount: dir ?? 'desc' }, { createdAt: 'desc' }, ...together];
     return [{ createdAt: dir ?? 'desc' }, ...together];

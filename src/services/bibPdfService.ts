@@ -37,6 +37,8 @@ export interface BibEntry {
     circuitId: string;
     teamName?: string | null;
     type: string;
+    /** The ride it is for, printed beside the name of the event. */
+    eventYear: number;
 }
 
 export async function generateBibPdf(
@@ -62,7 +64,7 @@ export async function generateBibPdf(
         const doc = new PDFDocument({
             size: 'A4',
             margin: 0,
-            info: { Title: 'RWTW 2026 – Race Bibs', Author: 'Ride With The Warriors' },
+            info: { Title: `RWTW ${bibs[0]?.eventYear ?? ''} – Race Bibs`, Author: 'Ride With The Warriors' },
         });
 
         doc.registerFont('Bold', FONT_BOLD);
@@ -172,7 +174,7 @@ function renderBib(
 
     // Brand line — ExtraBold Italic white
     doc.font('ExtraBold-Italic').fontSize(brandSz).fillColor('#ffffff');
-    doc.text('RIDE WITH THE WARRIORS 2026', H_PAD, textStartY, { lineBreak: false });
+    doc.text(`RIDE WITH THE WARRIORS ${bib.eventYear}`, H_PAD, textStartY, { lineBreak: false });
 
     // Name line — ExtraBold white
     doc.font('ExtraBold').fontSize(nameSz).fillColor('#ffffff');
