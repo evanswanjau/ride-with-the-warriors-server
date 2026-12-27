@@ -12,8 +12,8 @@ import { paymentProblems, PROBLEM_KINDS } from '../../services/paymentProblems.j
 export const adminDashboardRouter = Router();
 
 const GENDER_COLORS: Record<string, string> = { MALE: '#4caf50', FEMALE: '#f59e0b', OTHER: '#6b7280' };
-/** Rows of each kind of payment problem sent with the dashboard; the Payments page lists them all. */
-const PROBLEM_ROWS = 4;
+/** Most items one request for the latest activity may ask for. */
+const LATEST_MAX = 600;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const shortDate = (d: Date) => new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1).toLowerCase() : '');
@@ -113,14 +113,23 @@ adminDashboardRouter.get('/', requireAdmin, async (req, res) => {
             activityFeed,
             circuits: circuits.circuits,
             money,
-            paymentProblems: PROBLEM_KINDS.map(kind => {
-                const ofKind = problems.filter(p => p.kind === kind);
-                return { kind, count: ofKind.length, rows: ofKind.slice(0, PROBLEM_ROWS) };
-            }),
+            paymentProblems: PROBLEM_KINDS.map(kind => ({ kind, count: problems.filter(p => p.kind === kind).length })),
             latest,
         });
     } catch (error) {
         console.error('Dashboard Stats error:', error);
         res.status(500).json({ error: { code: 'INTERNAL', message: 'Failed to fetch dashboard statistics' } });
+    }
+});
+
+/** GET /api/v1/admin/dashboard/latest[?year=2027&take=45]: the newest entries and payments, for "Load more". */
+adminDashboardRouter.get('/latest', requireAdmin, async (req, res) => {
+    try {
+        const asked = Number(req.query.take);
+        const take = Number.isInteger(asked) && asked > 0 ? Math.min(asked, LATEST_MAX) : undefined;
+        res.json({ latest: await latestActivity(yearParam(req.query.year), take) });
+    } catch (error) {
+        console.error('Latest activity error:', error);
+        res.status(500).json({ error: { code: 'INTERNAL', message: 'Failed to fetch the latest activity' } });
     }
 });
