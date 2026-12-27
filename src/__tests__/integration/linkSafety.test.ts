@@ -72,6 +72,7 @@ describe.skipIf(!process.env.DATABASE_URL)('link safety', () => {
         const e = await saved();
         await e.send();
         await prisma.notification.updateMany({ data: { status: 'FAILED', attempts: MAX_ATTEMPTS } });
+        delivered.length = 0; // the login code
         const { headers } = await adminWith('admin');
         expect((await request.post('/api/v1/admin/notifications/retry-failed').set(headers)).body).toEqual({ requeued: await prisma.notification.count({ where: { template: { not: 'otp' } } }) });
         await processOutbox();

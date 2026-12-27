@@ -16,6 +16,7 @@ async function cleanup() {
     await prisma.riderCheckIn.deleteMany({});
     await prisma.bikeHire.deleteMany({ where: { registrationId: { startsWith: 'CI-' } } });
     await prisma.registration.deleteMany({ where: { id: { startsWith: 'CI-' } } });
+    await prisma.registrationGroup.deleteMany({ where: { id: { startsWith: 'CI-' } } });
     await removeTestAdmins();
 }
 
@@ -94,5 +95,71 @@ describe.skipIf(!hasDb)('Race-day check-in', () => {
         expect((await prisma.bikeHire.findUniqueOrThrow({ where: { registrationId: withBike } })).status).toBe('COLLECTED');
         await give(withBike, 'bike', false);
         expect((await prisma.bikeHire.findUniqueOrThrow({ where: { registrationId: withBike } })).status).toBe('PAID');
+    });
+
+    it('the second desk is told who gave the item and when; two at once: one gives', async () => {
+        const jane = await adminWith('admin');
+        const omar = await adminWith('admin');
+        const id = await rider({ firstName: 'Two', lastName: 'Desks', bibNumber: 'Z9301' });
+        const give = (who: typeof jane, item = 'bib') => request.post(`/api/v1/admin/checkin/${id}`).set(who.headers).send({ item, given: true });
+
+        const first = await give(jane);
+        const second = await give(omar);
+        expect(second.status).toBe(409);
+        expect(second.body.error).toMatchObject({ code: 'ALREADY_GIVEN', details: { by: jane.admin.email, at: first.body.checkIn.bibGivenAt } });
+        const time = new Date(first.body.checkIn.bibGivenAt).toLocaleTimeString('en-KE', { timeZone: 'Africa/Nairobi', hour: 'numeric', minute: '2-digit' });
+        expect(second.body.error.message).toBe(`Already given at ${time} by ${jane.admin.name}.`);
+        expect((await search(jane.headers, 'Z9301')).body.riders[0].checkIn.bibGivenBy).toBe(jane.admin.email);
+
+        const both = await Promise.all([give(jane, 'tshirt'), give(omar, 'tshirt')]);
+        expect(both.map(r => r.status).sort()).toEqual([200, 409]);
+    });
+
+    describe('teams', () => {
+        const team = async () => {
+            const entry = await prisma.registrationGroup.create({ data: { id: `CI-${randomUUID().slice(0, 8)}`, eventYear: 2026, circuitId: 'recon', type: 'team', teamName: 'Zebra Hawks', status: 'PAID', totalAmount: 0 } });
+            const ids: string[] = [];
+            for (const n of [1, 2, 3]) {
+                const id = await rider({ firstName: `Zed${n}`, lastName: 'Member', bibNumber: `Z97-${n}` });
+                await prisma.registration.update({ where: { id }, data: { registrationGroupId: entry.id, teamName: 'Zebra Hawks' } });
+                ids.push(id);
+            }
+            return { entryId: entry.id, ids };
+        };
+
+        it('are found by the team name and by the number all their bibs share', async () => {
+            const { headers } = await adminWith('viewer');
+            const { ids, entryId } = await team();
+            const found = async (q: string) => (await search(headers, q)).body.riders.map((r: { id: string }) => r.id).sort();
+            expect(await found('zebra hawks')).toEqual([...ids].sort());
+            expect(await found('z97')).toEqual([...ids].sort());
+            expect(await found('Z97-2')).toEqual([ids[1]]);
+            expect((await search(headers, 'Z97-2')).body.riders[0].entryId).toBe(entryId);
+            // The code on the rider's own phone (portal).
+            expect(await found(`RWTW:2026:Z97-3:${ids[2]}`)).toEqual([ids[2]]);
+        });
+
+        it('get all their bibs at once; the ones given before are left as they were', async () => {
+            const { admin, headers } = await adminWith('admin');
+            const { headers: viewer } = await adminWith('viewer');
+            const other = await adminWith('admin');
+            const { ids, entryId } = await team();
+            await request.post(`/api/v1/admin/checkin/${ids[0]}`).set(other.headers).send({ item: 'bib', given: true });
+            const all = (h: Record<string, string>, item = 'bib') => request.post(`/api/v1/admin/checkin/entry/${entryId}`).set(h).send({ item });
+            expect((await all(viewer)).status).toBe(403);
+            expect((await all(headers, 'bike')).status).toBe(400);
+            const res = await all(headers);
+            expect(res.body).toMatchObject({ given: 2, already: 1 });
+            const marks = new Map((await prisma.riderCheckIn.findMany()).map(m => [m.registrationId, m.bibGivenBy]));
+            expect(ids.map(i => marks.get(i))).toEqual([other.admin.email, admin.email, admin.email]);
+        });
+    });
+
+    it('says how many match when there are more than it shows', async () => {
+        const { headers } = await adminWith('viewer');
+        for (let i = 0; i < 22; i++) await rider({ firstName: 'Zedmany', lastName: `R${i}` });
+        const { body } = await search(headers, 'zedmany');
+        expect(body.riders).toHaveLength(20);
+        expect(body.total).toBe(22);
     });
 });
