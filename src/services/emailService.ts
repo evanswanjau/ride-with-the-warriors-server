@@ -376,31 +376,16 @@ export async function verifyEmailConnection(): Promise<boolean> {
   }
 }
 
+/** Queues the admin's own messages (services/bulkMessages.ts). A repeated dedupeKey is queued once. */
 export async function sendBulkCustomEmail(
-  recipients: Array<{ email: string, firstName: string, lastName: string, bibNumber?: string, message?: string }>,
-  subject: string,
-  messageTemplate?: string
+  recipients: { email: string; subject: string; message: string; dedupeKey: string }[],
 ): Promise<{ successCount: number; failedCount: number; errors: { email: string; error: string }[] }> {
   let successCount = 0;
   let failedCount = 0;
   const errors: { email: string; error: string }[] = [];
 
   for (const recipient of recipients) {
-    if (!recipient.email) continue;
-
-    // Use pre-compiled message if provided, otherwise compile from template
-    let compiledMessage = recipient.message;
-
-    if (!compiledMessage && messageTemplate) {
-      compiledMessage = messageTemplate
-        .replace(/{firstName}/g, recipient.firstName || '')
-        .replace(/{lastName}/g, recipient.lastName || '')
-        .replace(/{bibNumber}/g, recipient.bibNumber || '');
-    }
-
-    if (!compiledMessage) continue;
-
-    const htmlBody = formatBulkEmailBody(compiledMessage);
+    const htmlBody = formatBulkEmailBody(recipient.message);
     const htmlContent = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333; line-height: 1.6;">
         <p style="margin: 0;">${htmlBody}</p>
@@ -412,8 +397,8 @@ export async function sendBulkCustomEmail(
 
     try {
       await queueMail(
-        { to: recipient.email, subject, text: compiledMessage, html: htmlContent },
-        { template: 'email:bulk' },
+        { to: recipient.email, subject: recipient.subject, text: recipient.message, html: htmlContent },
+        { template: 'email:bulk', dedupeKey: recipient.dedupeKey },
       );
       successCount++;
     } catch (error) {

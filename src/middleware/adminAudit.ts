@@ -91,6 +91,8 @@ export function auditAdminChanges(req: AuthenticatedRequest, res: Response, next
     const method = req.method.toUpperCase();
     if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return next();
     if (req.originalUrl.startsWith('/api/v1/admin/auth')) return next();
+    // Only counts people; a POST because typed and uploaded lists do not fit in an address.
+    if (req.originalUrl.startsWith('/api/v1/admin/email/recipients')) return next();
 
     const body = redactBody(req.body);
     res.on('finish', () => {
