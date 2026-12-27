@@ -8,6 +8,7 @@ import { prisma } from '../../storage/prisma.js';
 import { assignBibsIn, lockBibs, LOCKED_TX } from '../numbering.js';
 import { sendConfirmationEmail } from '../emailService.js';
 import { paidRiders } from '../riderCap.js';
+import { linkGroupParticipants } from '../accountService.js';
 
 /** A payment that lands after the event filled up is still settled (money was taken): say so. */
 async function warnOverCap(eventYear: number | undefined) {
@@ -22,7 +23,9 @@ type NumberedRider = Awaited<ReturnType<typeof assignBibsIn>>[number];
 
 /** A confirmation email to each listed rider with an email (de-duplicated by the outbox). */
 async function confirmRiders(entryId: string, riders: NumberedRider[]) {
-    const entry = await prisma.registrationGroup.findUniqueOrThrow({ where: { id: entryId }, select: { circuitId: true, teamName: true } });
+    const entry = await prisma.registrationGroup.findUniqueOrThrow({ where: { id: entryId }, select: { circuitId: true, teamName: true, accountId: true } });
+    // Riders the captain typed in who have an account of their own see their place there.
+    if (entry.accountId) await linkGroupParticipants(entryId, entry.accountId);
     await Promise.allSettled(riders.filter(r => r.email && r.status !== 'CANCELLED' && r.status !== 'UNPAID').map(r =>
         sendConfirmationEmail({
             id: r.id,

@@ -10,6 +10,7 @@ import app from '../../index.js';
 import { prisma } from '../../storage/prisma.js';
 import { setEntryStatus } from '../../services/registrations/entries.js';
 import { backfillRiderModel } from '../../services/backfills/riderModel.js';
+import { enter } from '../fixtures/entryFlows.js';
 import { runDataChecks } from '../../services/dataChecks.js';
 import { clearPricingCache } from '../../services/pricing.js';
 
@@ -89,8 +90,7 @@ describe.skipIf(!hasDb)('Registrations on the new model', () => {
         // 2027 opens; the same person registers with a new t-shirt size.
         await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR });
         await request.post(`/api/v1/admin/events/${YEAR}/registration/open`).set(admin);
-        const created = await request.post('/api/v1/registrations').set(auth)
-            .send({ circuitId: 'recon', type: 'individual', payload: { riderDetails: rider({ tshirtSize: 'XL' }) } });
+        const created = await enter(auth, { circuitId: 'recon', type: 'individual' }, [rider({ tshirtSize: 'XL' })]);
         expect(created.status).toBe(201);
 
         const row = await prisma.registration.findUniqueOrThrow({ where: { id: created.body.registrationId }, include: { registrationGroup: true } });
@@ -123,16 +123,14 @@ describe.skipIf(!hasDb)('Registrations on the new model', () => {
         expect((await runDataChecks()).problems).toEqual([]);
     });
 
-    it('editing a draft replaces its group; cancelling cancels the group', async () => {
+    it('editing a draft keeps its one group; cancelling cancels the group', async () => {
         const { token } = await login(`draft${uniq()}@example.com`);
         const auth = { Authorization: `Bearer ${token}` };
         await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR });
         await request.post(`/api/v1/admin/events/${YEAR}/registration/open`).set(admin);
 
-        const first = await request.post('/api/v1/registrations').set(auth)
-            .send({ circuitId: 'recon', type: 'individual', payload: { riderDetails: rider({ idNumber: '99887766' }) } });
-        const edited = await request.post('/api/v1/registrations').set(auth)
-            .send({ registrationId: first.body.registrationId, circuitId: 'blitz', type: 'individual', payload: { riderDetails: rider({ idNumber: '99887766' }) } });
+        const first = await enter(auth, { circuitId: 'recon', type: 'individual' }, [rider({ idNumber: '99887766' })]);
+        const edited = await request.put('/api/v1/entries/draft').set(auth).send({ circuitId: 'blitz', type: 'individual' });
         expect(edited.status).toBe(200);
 
         const groups = await prisma.registrationGroup.findMany({ include: { registrations: true } });
@@ -141,7 +139,7 @@ describe.skipIf(!hasDb)('Registrations on the new model', () => {
         expect(groups[0].registrations).toHaveLength(1);
         expect(await prisma.riderProfile.count()).toBe(1);
 
-        const del = await request.post(`/api/v1/admin/registrations/${edited.body.registrationId}/cancel`).set(admin).send({ reason: 'Test cancel' });
+        const del = await request.post(`/api/v1/admin/registrations/${first.body.registrationId}/cancel`).set(admin).send({ reason: 'Test cancel' });
         expect(del.status).toBe(200);
         expect((await prisma.registrationGroup.findUniqueOrThrow({ where: { id: groups[0].id } })).status).toBe('CANCELLED');
         expect((await runDataChecks()).problems).toEqual([]);

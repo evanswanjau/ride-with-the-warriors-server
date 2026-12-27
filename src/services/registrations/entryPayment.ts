@@ -13,7 +13,7 @@ import type { PaymentTarget } from '../payments.js';
 import { promptReply, sendItemPrompt, type PromptResult } from '../prompt.js';
 import { eventForYear, type EventRow } from '../events.js';
 import { assertRoomWithHolds, holdPlaces, PlacesHeldError, releasePlaces, RiderCapReachedError } from '../riderCap.js';
-import { LOCKED_TX } from '../numbering.js';
+import { assignBibsIn, LOCKED_TX } from '../numbering.js';
 import { amountDue } from './entries.js';
 import { settleEntryPaid } from './settlement.js';
 import { sendRightAway } from '../outbox.js';
@@ -53,6 +53,9 @@ export async function startEntryPayment(stored: RegistrationGroup, riderId: stri
     if (stored.type === 'team' && stored.payMode === 'EACH') return SPLIT_PAYMENT;
     const event = await eventForYear(stored.eventYear);
     const alreadyPaid = refusal(400, 'ALREADY_PAID', 'This entry is paid. The confirmation is on its way.');
+    // A payment that went through while its entry is still being settled: a second "Pay" in
+    // that moment must not ask for the money again.
+    if (await prisma.payment.count({ where: { registrationGroupId: stored.id, status: 'PAID', problem: null } })) return alreadyPaid;
     let entry: RegistrationGroup;
     try {
         entry = await freshDraft(stored, event);
@@ -63,9 +66,6 @@ export async function startEntryPayment(stored: RegistrationGroup, riderId: stri
         if (now && now.status !== 'UNPAID') return alreadyPaid;
         return refusal(err.status, err.code, err.message);
     }
-    // A payment that went through while its entry is still being settled: a second "Pay" in
-    // that moment must not ask for the money again.
-    if (await prisma.payment.count({ where: { registrationGroupId: entry.id, status: 'PAID', problem: null } })) return alreadyPaid;
     const missing = await missingForPayment(entry, event);
     if (missing.length) return incomplete(missing);
     const amount = amountDue(entry);
@@ -126,6 +126,9 @@ export async function confirmFreeDraft(accountId: string, event: EventRow, entry
             const moved = await tx.registrationGroup.updateMany({ where: { id: entry.id, status: 'UNPAID', updatedAt: entry.updatedAt }, data: { status: 'PAID', draftKey: null } });
             if (moved.count === 0) throw new DraftError(409, 'DRAFT_CHANGED', 'The entry changed while confirming it. Try again.');
             await tx.registration.updateMany({ where: { registrationGroupId: entry.id }, data: { status: 'PAID' } });
+            // The bibs in the same step: a free entry is never confirmed without them.
+            const first = await tx.registration.findFirstOrThrow({ where: { registrationGroupId: entry.id }, select: { id: true } });
+            await assignBibsIn(tx, first.id);
         }, LOCKED_TX);
     } catch (err) {
         const refused = capRefusal(err);

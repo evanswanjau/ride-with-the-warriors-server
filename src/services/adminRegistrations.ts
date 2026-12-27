@@ -12,13 +12,19 @@ import { prisma } from '../storage/prisma.js';
 import { paidFor } from './adminPayments.js';
 import { PAID_STATUSES, entryRiders, getRider } from './registrations/entries.js';
 import { dobDateOf } from './registrations/riderRows.js';
+import { RegistrationActionError } from './registrations/actionError.js';
+import { priceDraft } from './registrations/draftPricing.js';
+import { withDraftById } from './registrations/drafts.js';
+import { settleRiderPaid } from './registrations/settlement.js';
+import { fixTeam, isSplit } from './registrations/splitPayment.js';
+import { eventForYear } from './events.js';
+import { recordHandPayment } from './moneyTools.js';
+import { assignBibsIn, lockBibs, LOCKED_TX } from './numbering.js';
+import { correctProfile } from './riderProfiles.js';
 import { syncRiderModel, syncRiderModelForEntries } from './backfills/riderModel.js';
 
-export class RegistrationActionError extends Error {
-    constructor(readonly status: number, readonly code: string, message: string) {
-        super(message);
-    }
-}
+export { RegistrationActionError };
+export { cancelEntry, cancelRider } from './registrations/cancel.js';
 
 /** Rider fields an admin may correct. ID number has its own audited route; status and money are not here. */
 export const EDITABLE_RIDER_FIELDS = [
@@ -28,10 +34,26 @@ export type RiderEdit = Partial<Record<(typeof EDITABLE_RIDER_FIELDS)[number], s
 
 const notFound = () => new RegistrationActionError(404, 'NOT_FOUND', 'Registration not found');
 
-/** Changes the rider's details; returns the fields that changed, old and new. */
-export async function editRiderDetails(id: string, edit: RiderEdit) {
-    const rider = await prisma.registration.findUnique({ where: { id } });
-    if (!rider) throw notFound();
+/** The category (and price) the rider's birth date gives them, when it is not the one they have. */
+async function categoryNow(id: string): Promise<{ category: string; amountKes: number } | null> {
+    const rider = await getRider(id);
+    const entry = rider?.registrationGroup;
+    if (!rider || !entry || entry.type === 'team' || rider.status === 'CANCELLED') return null;
+    const riders = (await entryRiders(entry.id)).filter(r => r.status !== 'CANCELLED');
+    const price = await priceDraft(entry, riders, await eventForYear(entry.eventYear));
+    const now = price.riders.find(r => r.id === id);
+    return now?.category && now.category !== rider.category ? { category: now.category, amountKes: now.amount } : null;
+}
+
+/**
+ * Changes the rider's details, and the saved rider's; returns the fields that changed, old and new.
+ * A birth date that means another category is answered as `categoryNow`; `applyCategory` then gives
+ * the rider that category, and a bib of it when they had one. What they paid stays as it is.
+ */
+export async function editRiderDetails(id: string, edit: RiderEdit, applyCategory = false) {
+    const rider = await getRider(id);
+    if (!rider?.registrationGroup) throw notFound();
+    const entry = rider.registrationGroup;
     const changes: Record<string, { from: unknown; to: unknown }> = {};
     const data: Record<string, unknown> = {};
     for (const key of EDITABLE_RIDER_FIELDS) {
@@ -40,11 +62,43 @@ export async function editRiderDetails(id: string, edit: RiderEdit) {
         if (to === rider[key]) continue;
         changes[key] = { from: rider[key], to };
         data[key] = to;
-        if (key === 'dob') data.dobDate = dobDateOf(to);
     }
-    if (Object.keys(changes).length === 0) return { rider, changes };
-    const updated = await prisma.registration.update({ where: { id }, data: data as Prisma.RegistrationUpdateInput });
-    return { rider: updated, changes };
+    if (Object.keys(data).length) {
+        const write = async (tx: Prisma.TransactionClient) => {
+            await tx.registration.update({ where: { id }, data: { ...data, ...('dob' in data ? { dobDate: dobDateOf(data.dob as string | null) } : {}) } as Prisma.RegistrationUpdateInput });
+            await correctProfile(tx, rider, data);
+        };
+        // A saved draft is priced again with the new details.
+        if (entry.draftKey) await withDraftById(entry.id, await eventForYear(entry.eventYear), write);
+        else await prisma.$transaction(write);
+    }
+    let now = await categoryNow(id);
+    if (now && applyCategory) {
+        const { category } = now;
+        await prisma.$transaction(async (tx) => {
+            await lockBibs(tx, rider.eventYear);
+            await tx.registration.update({ where: { id }, data: { category, bibNumber: null } });
+            const riders = PAID_STATUSES.includes(rider.status) ? await assignBibsIn(tx, id) : [];
+            const bib = riders.find(r => r.id === id)?.bibNumber ?? null;
+            changes.category = { from: rider.category, to: category };
+            if (bib !== rider.bibNumber) changes.bibNumber = { from: rider.bibNumber, to: bib };
+        }, LOCKED_TX);
+        now = null;
+    }
+    return { rider: await prisma.registration.findUniqueOrThrow({ where: { id } }), changes, categoryNow: now };
+}
+
+/** Marks one rider's share of a pay-your-own-share team as paid in cash. */
+export async function payShareInCash(id: string, by: string, note: string) {
+    const rider = await getRider(id);
+    if (!rider?.registrationGroup) throw notFound();
+    if (!isSplit(rider.registrationGroup)) throw new RegistrationActionError(409, 'NOT_SPLIT', 'This entry is paid as a whole. Record the payment for the entry instead.');
+    if (rider.status !== 'UNPAID') throw new RegistrationActionError(409, rider.status === 'CANCELLED' ? 'CANCELLED' : 'ALREADY_PAID', rider.status === 'CANCELLED' ? 'This rider is cancelled.' : 'This rider has paid.');
+    await fixTeam(rider.registrationGroup);
+    const { amountKes } = await prisma.registration.findUniqueOrThrow({ where: { id }, select: { amountKes: true } });
+    if (!amountKes) await settleRiderPaid(id, null);
+    else await recordHandPayment({ registrationId: id, method: 'CASH', amountKes, note }, by);
+    return prisma.registration.findUniqueOrThrow({ where: { id } });
 }
 
 /**
@@ -102,26 +156,21 @@ export async function moveRider(id: string, targetRiderId: string) {
     return { rider: moved, fromEntryId, toEntryId, fromTeam: from.teamName, toTeam: to.teamName };
 }
 
-/** Cancels the rider's whole entry (team / family). Rows, bibs and payments are kept. */
-export async function cancelEntry(id: string, by: string) {
-    const rider = await getRider(id);
-    if (!rider) throw notFound();
-    const { count } = await prisma.registration.updateMany({
-        where: { ...(rider.registrationGroupId ? { registrationGroupId: rider.registrationGroupId } : { id }), status: { not: 'CANCELLED' } },
-        data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledBy: by },
-    });
-    // The entry's status follows its riders.
-    await syncRiderModel([id]);
-    // A cancelled entry is no longer the account's saved draft, so they can start a new one.
-    if (rider.registrationGroupId) await prisma.registrationGroup.update({ where: { id: rider.registrationGroupId }, data: { draftKey: null } });
-    return { cancelled: count, entryId: rider.registrationGroupId };
-}
-
 export async function addRefundNote(id: string, input: { note: string; amountKes?: number | null }, admin: { id: string; email: string }) {
     const rider = await getRider(id);
     if (!rider?.registrationGroupId) throw notFound();
-    return prisma.refundNote.create({
-        data: { registrationGroupId: rider.registrationGroupId, registrationId: id, note: input.note, amountKes: input.amountKes ?? null, adminId: admin.id, adminEmail: admin.email },
+    const entryId = rider.registrationGroupId;
+    return prisma.$transaction(async (tx) => {
+        // The note says how much went back: money that waited for a decision is settled by it.
+        if (input.amountKes) {
+            await tx.payment.updateMany({
+                where: { registrationGroupId: entryId, problem: 'CANCELLED', problemResolvedAt: null },
+                data: { problemResolvedAt: new Date(), problemResolvedBy: admin.email, problemResolution: 'REFUNDED', problemNote: input.note },
+            });
+        }
+        return tx.refundNote.create({
+            data: { registrationGroupId: entryId, registrationId: id, note: input.note, amountKes: input.amountKes ?? null, adminId: admin.id, adminEmail: admin.email },
+        });
     });
 }
 

@@ -107,7 +107,7 @@ async function refreshGroups(tx: Tx, report: RiderModelReport, groupIds?: string
 }
 
 async function backfillProfiles(tx: Tx, report: RiderModelReport, only: RowFilter = {}, updateDetails = false) {
-    const rows = await tx.registration.findMany({ where: { ...only, riderProfileId: null }, select: ROW_SELECT, orderBy: { createdAt: 'asc' } });
+    const rows = await tx.registration.findMany({ where: { ...only, riderProfileId: null, status: { not: 'CANCELLED' } }, select: ROW_SELECT, orderBy: { createdAt: 'asc' } });
     report.rowsWithoutAccount = rows.filter(r => !r.accountId).length;
 
     const people = new Map<string, Row[]>();

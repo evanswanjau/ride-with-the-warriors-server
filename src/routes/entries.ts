@@ -14,6 +14,8 @@
  *   POST   /api/v1/entries/draft/invites/send       send invites (again) { inviteIds? }
  *   DELETE /api/v1/entries/draft/invites/:inviteId  withdraw an invite (a member who joined is taken off)
  *   GET    /api/v1/entries/:id                      one of the account's entries (draft or paid)
+ *   POST   /api/v1/entries/:id/leave                a member leaves an entry that is not paid (or its owner gives
+ *                                                   up a team nobody has paid for)
  *   POST   /api/v1/entries/:id/pay-link             send a pay-later link { phone?, send? } -> { link, sentTo }
  *   POST   /api/v1/entries/:id/share-links          team paying rider by rider: send each unpaid rider (or
  *                                                   one, riderId) their own pay link { riderId?, send? }
@@ -30,6 +32,8 @@ import { currentEvent, eventForYear, registrationOpen, type EventRow } from '../
 import { zodToApiError } from '../validation/zodError.js';
 import { addDraftRiderSchema, copyEntrySchema, payLinkSchema, shareLinksSchema, draftHeaderSchema, draftRiderPatchSchema, inviteMembersSchema, sendInvitesSchema } from '../validation/draftSchemas.js';
 import { copyFromEntry } from '../services/registrations/draftCopy.js';
+import { RegistrationActionError } from '../services/registrations/actionError.js';
+import { leaveEntry } from '../services/registrations/cancel.js';
 import { sendPayLink } from '../services/registrations/payLater.js';
 import { sendShareLinks } from '../services/registrations/splitPayment.js';
 import { joinWaitlist, leaveWaitlist } from '../services/registrations/waitlist.js';
@@ -55,6 +59,7 @@ async function openEvent(res: Response): Promise<EventRow | null> {
 /** Sends a refusal the services raise; anything else goes to the error handler. */
 export function fail(res: Response, next: (err: unknown) => void, err: unknown) {
     if (err instanceof ZodError) return res.status(400).json(zodToApiError(err));
+    if (err instanceof RegistrationActionError) return res.status(err.status).json({ error: { code: err.code, message: err.message } });
     if (err instanceof DraftError) return res.status(err.status).json({ error: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
     next(err);
 }
@@ -194,6 +199,15 @@ entriesRouter.get('/:id', async (req: UserRequest, res, next) => {
         const entry = await prisma.registrationGroup.findUnique({ where: { id: req.params.id }, select: { id: true, accountId: true, eventYear: true } });
         if (!entry || entry.accountId !== req.account!.id) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Entry not found' } });
         res.json({ entry: await entryView(entry.id, await eventForYear(entry.eventYear)) });
+    } catch (err) {
+        fail(res, next, err);
+    }
+});
+
+entriesRouter.post('/:id/leave', async (req: UserRequest, res, next) => {
+    try {
+        await leaveEntry(req.account!.id, req.params.id);
+        res.json({ ok: true });
     } catch (err) {
         fail(res, next, err);
     }

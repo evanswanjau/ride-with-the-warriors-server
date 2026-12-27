@@ -10,6 +10,7 @@ import app from '../../index.js';
 import { prisma } from '../../storage/prisma.js';
 import { assignBibs, assignTicketNumbers } from '../../services/numbering.js';
 import { clearPricingCache } from '../../services/pricing.js';
+import { enter } from '../fixtures/entryFlows.js';
 import { runDataChecks } from '../../services/dataChecks.js';
 
 const request = supertest(app);
@@ -154,9 +155,9 @@ describe.skipIf(!hasDb)('Events and per-year numbering', () => {
     it('registration opens and closes from admin; only the current event can open', async () => {
         await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR });
         const token = await login(`opener${uniq()}@example.com`);
-        const body = { circuitId: 'recon', type: 'individual', payload: { riderDetails: rider(uniq().slice(-8)) } };
+        const register = () => enter({ Authorization: `Bearer ${token}` }, { circuitId: 'recon', type: 'individual' }, [rider(uniq().slice(-8))]);
 
-        expect((await request.post('/api/v1/registrations').set('Authorization', `Bearer ${token}`).send(body)).status).toBe(403);
+        expect((await register()).status).toBe(403);
         expect((await request.post('/api/v1/admin/events/2026/registration/open').set(admin)).body.error.code).toBe('NOT_CURRENT');
 
         const viewer = await adminWith('viewer');
@@ -166,14 +167,14 @@ describe.skipIf(!hasDb)('Events and per-year numbering', () => {
         expect(opened.status).toBe(200);
         expect(opened.body.event.registrationOpen).toBe(true);
 
-        const created = await request.post('/api/v1/registrations').set('Authorization', `Bearer ${token}`).send(body);
+        const created = await register();
         expect(created.status).toBe(201);
         const row = await prisma.registration.findUnique({ where: { id: created.body.registrationId } });
         expect(row?.eventYear).toBe(YEAR);
 
         const closed = await request.post(`/api/v1/admin/events/${YEAR}/registration/close`).set(admin);
         expect(closed.body.event.registrationOpen).toBe(false);
-        expect((await request.post('/api/v1/registrations').set('Authorization', `Bearer ${token}`).send(body)).status).toBe(403);
+        expect((await register()).status).toBe(403);
 
         const audit = await prisma.adminAuditLog.findFirst({ where: { action: { contains: '/events/:year' } } });
         expect(audit).toBeTruthy();
@@ -185,9 +186,9 @@ describe.skipIf(!hasDb)('Events and per-year numbering', () => {
         const idNumber = uniq().slice(-8);
         await paidRow(2026, null, idNumber);
         const token = await login(`returning${uniq()}@example.com`);
-        const res = await request.post('/api/v1/registrations').set('Authorization', `Bearer ${token}`)
-            .send({ circuitId: 'recon', type: 'individual', payload: { riderDetails: rider(idNumber) } });
+        const res = await enter({ Authorization: `Bearer ${token}` }, { circuitId: 'recon', type: 'individual' }, [rider(idNumber)]);
         expect(res.status).toBe(201);
+        expect(res.body.draft.ready).toBe(true);
     });
 
     it('2027 bibs start again at the bottom of each range, with 2027 prices', async () => {
@@ -255,21 +256,21 @@ describe.skipIf(!hasDb)('Bike stock and donations per event', () => {
 
         const a = await login(`bikeA${uniq()}@example.com`);
         const b = await login(`bikeB${uniq()}@example.com`);
-        const body = () => ({ circuitId: 'recon', type: 'individual', payload: { riderDetails: { ...rider(uniq().slice(-8)), hireBike: true } } });
+        const book = (token: string) => enter({ Authorization: `Bearer ${token}` }, { circuitId: 'recon', type: 'individual', hireBike: true }, [rider(uniq().slice(-8))]);
 
-        const first = await request.post('/api/v1/registrations').set('Authorization', `Bearer ${a}`).send(body());
+        const first = await book(a);
         expect(first.status).toBe(201);
         // An unpaid entry holds no bike; a paid one does.
         expect((await request.get('/api/v1/events/current')).body.event.bikesLeft).toBe(1);
         await prisma.bikeHire.updateMany({ where: { registrationId: first.body.registrationId }, data: { status: 'PAID' } });
         expect((await request.get('/api/v1/events/current')).body.event.bikesLeft).toBe(0);
-        const second = await request.post('/api/v1/registrations').set('Authorization', `Bearer ${b}`).send(body());
+        const second = await book(b);
         expect(second.status).toBe(409);
         expect(second.body.error.code).toBe('BIKES_SOLD_OUT');
 
         await request.post(`/api/v1/admin/registrations/${first.body.registrationId}/cancel`).set(await adminWith('super_admin')).send({ reason: 'Test cancel' });
         expect((await request.get('/api/v1/events/current')).body.event.bikesLeft).toBe(1);
-        expect((await request.post('/api/v1/registrations').set('Authorization', `Bearer ${b}`).send(body())).status).toBe(201);
+        expect((await book(b)).status).toBe(201);
     });
 
     it('donations count towards the current event', async () => {

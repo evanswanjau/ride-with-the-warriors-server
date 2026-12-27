@@ -7,6 +7,7 @@ import supertest from 'supertest';
 import { randomUUID } from 'crypto';
 import app from '../../index.js';
 import { prisma } from '../../storage/prisma.js';
+import { enter } from '../fixtures/entryFlows.js';
 import { assertRoom, RiderCapReachedError } from '../../services/riderCap.js';
 
 const request = supertest(app);
@@ -53,19 +54,16 @@ describe.skipIf(!hasDb)('Rider cap', () => {
         await cleanup();
     });
 
-    it('refuses a registration once paid riders reach the cap; complimentary riders count, cancelled do not', async () => {
+    it('refuses a payment once paid riders reach the cap; complimentary riders count, cancelled do not', async () => {
         await setCap(2);
         await paidRow('PAID');
         await paidRow('CANCELLED');
         const auth = await login();
-        const ok = await request.post('/api/v1/registrations').set(auth).send({ circuitId: 'recon', type: 'individual', payload: { riderDetails: rider() } });
+        const ok = await enter(auth, { circuitId: 'recon', type: 'individual' }, [rider()]);
         expect(ok.status).toBe(201);
         expect((await request.get('/api/v1/events/current')).body.event).toMatchObject({ riderCap: 2, ridersLeft: 1 });
 
         await paidRow('COMPLEMENTARY');
-        const full = await request.post('/api/v1/registrations').set(auth).send({ circuitId: 'blitz', type: 'individual', payload: { riderDetails: rider() } });
-        expect(full.status).toBe(409);
-        expect(full.body.error.code).toBe('RIDER_CAP_REACHED');
         expect((await request.get('/api/v1/events/current')).body.event.ridersLeft).toBe(0);
 
         // The unpaid entry made before the event filled up cannot be paid now.
@@ -79,8 +77,7 @@ describe.skipIf(!hasDb)('Rider cap', () => {
         await setCap(3);
         await paidRow();
         const auth = await login();
-        const members = [0, 1, 2, 3, 4].map(i => ({ ...rider(), id: `m${i}`, isCaptain: i === 0 }));
-        const team = await request.post('/api/v1/registrations').set(auth).send({ circuitId: 'recon', type: 'team', payload: { teamDetails: { teamName: 'Too Many', members } } });
+        const team = await enter(auth, { circuitId: 'recon', type: 'team', teamName: 'Too Many' }, [rider(), rider(), rider(), rider(), rider()]);
         expect(team.status).toBe(201);
         const push = await request.post('/api/v1/registrations/pay/stk-push').set(auth).send({ registrationId: team.body.registrationId, phoneNumber: '0712345678' });
         expect(push.body.error.code).toBe('RIDER_CAP_REACHED');

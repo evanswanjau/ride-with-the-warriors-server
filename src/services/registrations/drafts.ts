@@ -17,7 +17,7 @@ import { BIKES_SOLD_OUT, bikesLeft, type EventRow } from '../events.js';
 import { IN_FLIGHT_MS } from '../payments.js';
 import { entryCode, entryRiders } from './entries.js';
 import { priceDraft, writeDraftPrice, ageOnRideDay } from './draftPricing.js';
-import { checkDraft, type Missing } from './draftCheck.js';
+import { checkDraft, draftWarnings, type Missing } from './draftCheck.js';
 import type { DraftHeaderInput } from '../../validation/draftSchemas.js';
 import { invitesOf, pendingInvitesOf } from './teamInviteViews.js';
 import { waitlistPlace } from './waitlist.js';
@@ -274,6 +274,7 @@ export async function entryView(entryId: string, event: EventRow) {
         })),
         ready: entry.status === 'UNPAID' && missing.length === 0,
         missing,
+        warnings: entry.status === 'UNPAID' ? draftWarnings(riders) : [],
         createdAt: entry.createdAt,
         updatedAt: entry.updatedAt,
     };

@@ -179,12 +179,8 @@ describe('Pricing Service', () => {
             expect(classification.price).toBe(1000);
         });
 
-        it('should return fallback for non-matching category', () => {
-            const classification = getClassification(mockPricingCategories, 'corporate', 'individual', 25);
-
-            expect(classification.category).toBe('Rider');
-            expect(classification.price).toBe(2000);
-            expect(classification.regRange).toBe('TBD');
+        it('never makes up a price for a category that is not there', () => {
+            expect(() => getClassification(mockPricingCategories, 'corporate', 'individual', 25)).toThrow(/no price yet/);
         });
     });
 

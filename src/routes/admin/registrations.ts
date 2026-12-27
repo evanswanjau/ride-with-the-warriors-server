@@ -5,8 +5,11 @@ import { requireAdmin, AuthenticatedRequest } from '../../middleware/auth.js';
 import { writeAudit } from '../../middleware/adminAudit.js';
 import { getRider, OLD_RIDER_COLUMNS, setEntryStatus } from '../../services/registrations/entries.js';
 import {
-    RegistrationActionError, addRefundNote, cancelEntry, editRiderDetails, moveRider, registrationHistory, riderWithEntry,
+    RegistrationActionError, addRefundNote, cancelEntry, cancelRider, editRiderDetails, moveRider, payShareInCash, registrationHistory, riderWithEntry,
 } from '../../services/adminRegistrations.js';
+import { MoneyError } from '../../services/moneyTools.js';
+import { DraftError } from '../../services/registrations/drafts.js';
+import { correctProfile } from '../../services/riderProfiles.js';
 import { HasPaymentError } from '../../services/handMarks.js';
 import { registrationNumbers, registrationOptions, registrationOrder, registrationWhere } from '../../services/registrations/adminList.js';
 import { normalizePhone } from '../../utils/identity.js';
@@ -87,7 +90,7 @@ adminRegistrationsRouter.patch('/:id/id-number', requireAdmin, async (req: Authe
     }
     const { idNumber, reason } = body.data;
     try {
-        const reg = await prisma.registration.findUnique({ where: { id: req.params.id }, select: { id: true, idNumber: true, eventYear: true } });
+        const reg = await prisma.registration.findUnique({ where: { id: req.params.id }, select: { id: true, idNumber: true, eventYear: true, riderProfileId: true, dob: true } });
         if (!reg) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Registration not found' } });
         if (reg.idNumber === idNumber) return res.json({ registration: { id: reg.id, idNumber: reg.idNumber } });
 
@@ -99,7 +102,10 @@ adminRegistrationsRouter.patch('/:id/id-number', requireAdmin, async (req: Authe
             return res.status(409).json({ error: { code: 'ID_IN_USE', message: `Another ${reg.eventYear} registration (${clash.id}) already uses that ID number.` } });
         }
 
-        const updated = await prisma.registration.update({ where: { id: reg.id }, data: { idNumber } });
+        const updated = await prisma.$transaction(async (tx) => {
+            await correctProfile(tx, reg, { idNumber });
+            return tx.registration.update({ where: { id: reg.id }, data: { idNumber } });
+        });
         await writeAudit({
             adminId: req.admin!.id,
             adminEmail: req.admin!.email,
@@ -136,6 +142,8 @@ const detailsSchema = z.object({
     tshirtSize: optionalText(10),
     emergencyContactName: optionalText(120),
     emergencyPhone: optionalPhone,
+    /** Give the rider the category of their birth date, with a bib of it. */
+    applyCategory: z.boolean().optional(),
     reason,
 }).strict();
 const moveSchema = z.object({ toRegistrationId: z.string().trim().min(1), reason }).strict();
@@ -148,7 +156,7 @@ const action = (fn: Handler) => async (req: AuthenticatedRequest, res: Response)
     try {
         await fn(req, res);
     } catch (err) {
-        if (err instanceof RegistrationActionError || err instanceof HasPaymentError) return res.status(err.status).json({ error: { code: err.code, message: err.message } });
+        if (err instanceof RegistrationActionError || err instanceof HasPaymentError || err instanceof MoneyError || err instanceof DraftError) return res.status(err.status).json({ error: { code: err.code, message: err.message } });
         console.error('[Admin] Registration action failed:', err);
         res.status(500).json({ error: { code: 'INTERNAL', message: 'Something went wrong. Try again.' } });
     }
@@ -179,10 +187,10 @@ adminRegistrationsRouter.patch('/:id', requireAdmin, action(async (req, res) => 
 adminRegistrationsRouter.patch('/:id/details', requireAdmin, action(async (req, res) => {
     const body = detailsSchema.safeParse(req.body ?? {});
     if (!body.success) return invalid(res, body.error);
-    const { reason: why, ...edit } = body.data;
-    const { rider, changes } = await editRiderDetails(req.params.id, edit);
+    const { reason: why, applyCategory, ...edit } = body.data;
+    const { rider, changes, categoryNow } = await editRiderDetails(req.params.id, edit, applyCategory);
     if (Object.keys(changes).length) await audit(req, 'edit-details', rider.id, { changes, reason: why });
-    res.json({ registration: rider, changed: Object.keys(changes) });
+    res.json({ registration: rider, changed: Object.keys(changes), categoryNow });
 }));
 
 adminRegistrationsRouter.post('/:id/move', requireAdmin, action(async (req, res) => {
@@ -200,6 +208,24 @@ adminRegistrationsRouter.post('/:id/cancel', requireAdmin, action(async (req, re
     const result = await cancelEntry(req.params.id, req.admin?.email ?? 'admin');
     await audit(req, 'cancel', req.params.id, { entry: result.entryId, cancelled: result.cancelled, reason: body.data.reason });
     res.json({ ok: true, cancelled: result.cancelled });
+}));
+
+// One rider only: cancelled, or taken off an entry still being made.
+adminRegistrationsRouter.post('/:id/cancel-rider', requireAdmin, action(async (req, res) => {
+    const body = cancelSchema.safeParse(req.body ?? {});
+    if (!body.success) return invalid(res, body.error);
+    const result = await cancelRider(req.params.id, req.admin!.email);
+    await audit(req, 'cancel-rider', req.params.id, { entry: result.entryId, removed: result.removed, reason: body.data.reason });
+    res.json({ ok: true, removed: result.removed });
+}));
+
+// One rider's share of a team whose riders pay one by one, received in cash.
+adminRegistrationsRouter.post('/:id/pay-share', requireAdmin, action(async (req, res) => {
+    const body = cancelSchema.safeParse(req.body ?? {});
+    if (!body.success) return invalid(res, body.error);
+    const rider = await payShareInCash(req.params.id, req.admin!.email, body.data.reason);
+    await audit(req, 'pay-share', rider.id, { amountKes: rider.amountKes, reason: body.data.reason });
+    res.json({ registration: rider });
 }));
 
 adminRegistrationsRouter.post('/:id/refund-notes', requireAdmin, action(async (req, res) => {

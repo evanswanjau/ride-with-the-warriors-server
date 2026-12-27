@@ -153,7 +153,7 @@ async function checkRiderModel(problems: string[], notes: string[]) {
 
     const ungrouped = await prisma.registration.count({ where: { registrationGroupId: null } });
     if (ungrouped) notes.push(`${ungrouped} registration(s) are not in a RegistrationGroup yet (npm run backfill:riders)`);
-    const withoutProfile = await prisma.registration.count({ where: { riderProfileId: null, accountId: { not: null } } });
+    const withoutProfile = await prisma.registration.count({ where: { riderProfileId: null, cancelledProfileId: null, accountId: { not: null } } });
     if (withoutProfile) notes.push(`${withoutProfile} registration(s) with an account have no RiderProfile (backfill not run, or the same rider twice in a year)`);
 
     // A row's year, owner and status agree with its group; a group's total is the sum of its rows.
