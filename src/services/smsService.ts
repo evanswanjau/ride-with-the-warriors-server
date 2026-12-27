@@ -2,7 +2,7 @@ import nodemailer from 'nodemailer';
 import type { Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
 import { messagingDisabled, logSuppressed, filterAllowedPhones } from '../utils/messaging.js';
-import { enqueue, sendNow, registerDeliverer } from './outbox.js';
+import { enqueue, hideLinks, sendNow, registerDeliverer } from './outbox.js';
 
 const BASE_URL = 'https://sms.textsms.co.ke/api/services';
 
@@ -91,7 +91,12 @@ async function sendViaMailpit(recipients: string[], message: string, logMessage:
     return { success: successCount > 0 || numbers.length === 0, successCount, failedCount };
 }
 
-type SendResult = { success: boolean; successCount: number; failedCount: number };
+/** `error`: why nothing was sent, in the provider's words. */
+type SendResult = { success: boolean; successCount: number; failedCount: number; error?: string };
+
+/** A log row that cannot be saved must not make a sent SMS look failed: it would be sent again. */
+const saveLog = (data: Prisma.SmsLogCreateManyInput[]) => data.length === 0 ? undefined
+    : prisma.smsLog.createMany({ data }).catch(err => console.error('[SMS Service] Could not save the SMS log:', (err as Error).message));
 
 export type SendSmsOptions = {
     /** Text stored instead of the real message (one-time codes, which must never be stored). */
@@ -146,7 +151,7 @@ export const smsService = {
      * worker; everything else calls sendSMS.
      */
     async deliverSMS(recipients: string[], message: string, opts: { logAs?: string } = {}): Promise<SendResult> {
-        const logMessage = opts.logAs ?? message;
+        const logMessage = opts.logAs ?? hideLinks(message);
         if (messagingDisabled('sms')) {
             logSuppressed('sms', recipients.length);
             return { success: true, successCount: 0, failedCount: 0 };
@@ -160,7 +165,7 @@ export const smsService = {
         const { apiKey, partnerId, shortcode } = getCredentials();
         if (!apiKey || !partnerId) {
             console.error("[SMS Service] Credentials not set.");
-            return { success: false, successCount: 0, failedCount: recipients.length };
+            return { success: false, successCount: 0, failedCount: recipients.length, error: 'TEXTSMS_API_KEY or TEXTSMS_PARTNER_ID is not set' };
         }
 
         const formattedRecipients = recipients
@@ -250,21 +255,20 @@ export const smsService = {
                 }
             }
 
-            if (logsData.length > 0) {
-                await prisma.smsLog.createMany({ data: logsData });
-            }
-
-            return { success: successCount > 0, successCount, failedCount };
+            await saveLog(logsData);
+            const refused = logsData.length > 0 && successCount === 0 ? logsData[0].status : undefined;
+            return { success: successCount > 0, successCount, failedCount, error: refused };
         } catch (error) {
-            console.error(`[SMS Service] Error sending SMS:`, (error as Error).message);
+            const errorText = (error as Error).message;
+            console.error(`[SMS Service] Error sending SMS:`, errorText);
             const failedLogs = formattedRecipients.map(r => ({
                 phoneNumber: r,
                 message: logMessage,
                 status: 'Error: ' + String((error as Error).message).substring(0, 50),
             }));
-            await prisma.smsLog.createMany({ data: failedLogs });
+            await saveLog(failedLogs);
 
-            return { success: false, successCount: 0, failedCount: recipients.length };
+            return { success: false, successCount: 0, failedCount: recipients.length, error: errorText };
         }
     },
 
@@ -304,5 +308,5 @@ export const smsService = {
 registerDeliverer('SMS', async ({ recipient, payload, template }) => {
     const { message } = payload as { message: string };
     const result = await smsService.deliverSMS([recipient], message, template === 'otp' ? { logAs: OTP_LOG_TEXT } : {});
-    if (!result.success) throw new Error('SMS provider did not accept the message');
+    if (!result.success) throw new Error(`SMS not accepted: ${result.error ?? 'no reason given'}`);
 });
