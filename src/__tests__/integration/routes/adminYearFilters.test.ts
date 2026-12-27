@@ -47,7 +47,7 @@ describe.skipIf(!hasDb)('Admin year filters', () => {
         expect((await row(2026)).paidTickets).toBe(2);
         expect((await row(2027)).totalTickets).toBe(1);
         const exported = await request.get('/api/v1/admin/referrals/export').query({ year: 2027 }).set(admin);
-        expect(exported.text.match(new RegExp(`,${CODE},`, 'g'))).toHaveLength(1);
+        expect(exported.text.match(new RegExp(`,"${CODE}",`, 'g'))).toHaveLength(1);
     });
 
     it('feedback follows ?year', async () => {

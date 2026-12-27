@@ -106,7 +106,7 @@ type Row = Prisma.PaymentGetPayload<typeof ROW>;
 
 const REJECTED = 'Rejected by admin: ';
 
-function reasonOf(p: Row): string | null {
+function reasonOf(p: Pick<Row, 'failureReason' | 'flagReason' | 'state'>): string | null {
     // The admin's own words, unless none were given and the flag's text stands there.
     if (p.failureReason?.startsWith(REJECTED)) {
         const note = p.failureReason.slice(REJECTED.length);

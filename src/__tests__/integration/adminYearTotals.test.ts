@@ -75,7 +75,7 @@ describe.skipIf(!hasDb)('Admin totals per event year', () => {
         const d27 = await request.get(`/api/v1/admin/dashboard?year=${NEXT}`).set(auth);
         expect(d27.status).toBe(200);
         expect(d27.body.year).toBe(NEXT);
-        expect(d27.body.summary.registrations).toEqual({ total: 3, paid: 2, unpaid: 0, cancelled: 1, complimentary: 1 });
+        expect(d27.body.summary.registrations).toEqual({ total: 3, paid: 2, unpaid: 0, late: 0, cancelled: 1, complimentary: 1 });
         expect(d27.body.summary.registrationRevenue).toBe(2000);
         expect(d27.body.byCircuit).toEqual([{ name: 'RECON CIRCUIT 60 KM', value: 2, color: expect.any(String) }]);
         expect(d27.body.dailyStats.reduce((s: number, d: { revenue: number }) => s + d.revenue, 0)).toBe(2000);

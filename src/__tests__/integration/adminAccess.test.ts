@@ -93,17 +93,18 @@ describe.skipIf(!hasDb)('Admin access', () => {
         it('records a successful change with who, what and which record', async () => {
             const { admin, auth } = await adminWith('admin');
             const id = await registration();
-            await request.patch(`/api/v1/admin/registrations/${id}`).set(auth).send({ status: 'CANCELLED' });
+            await request.patch(`/api/v1/admin/registrations/${id}`).set(auth).send({ status: 'CONFIRMED' });
             await settle();
-            const rows = await prisma.adminAuditLog.findMany();
-            expect(rows).toHaveLength(1);
-            expect(rows[0]).toMatchObject({
+            const rows = await prisma.adminAuditLog.findMany({ orderBy: { createdAt: 'asc' } });
+            // The change in words (what it was before), and the request itself.
+            expect(rows.map(r => r.action).sort()).toEqual(['PATCH /api/v1/admin/registrations/:id', 'registration:change-status']);
+            expect(rows.find(r => r.action.startsWith('PATCH'))).toMatchObject({
                 adminId: admin.id,
                 adminEmail: admin.email,
                 action: 'PATCH /api/v1/admin/registrations/:id',
                 entityId: id,
                 status: 200,
-                details: { status: 'CANCELLED' },
+                details: { status: 'CONFIRMED' },
             });
         });
 

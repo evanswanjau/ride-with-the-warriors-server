@@ -44,7 +44,8 @@ async function cleanup() {
     await prisma.adminAuditLog.deleteMany({ where: { action: { startsWith: 'registration:' } } });
     await prisma.payment.deleteMany({ where: { registrationGroup: { registrations: { some: { id: { startsWith: 'LST-' } } } } } });
     await prisma.bikeHire.deleteMany({ where: { registrationId: { startsWith: 'LST-' } } });
-    await prisma.registration.deleteMany({ where: { id: { startsWith: 'LST-' } } });
+    // Riders other test files left behind would be counted too.
+    await prisma.registration.deleteMany({});
     await prisma.registrationGroup.deleteMany({ where: { registrations: { none: {} } } });
     await removeTestAdmins();
 }
