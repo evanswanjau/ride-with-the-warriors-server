@@ -1,7 +1,10 @@
 import { Router } from 'express';
 import { randomUUID } from 'crypto';
+import { z } from 'zod';
 import { prisma } from '../../storage/prisma.js';
 import { requireAdmin, AuthenticatedRequest } from '../../middleware/auth.js';
+import { assignMissingBibs } from '../../services/numbering.js';
+import { zodToApiError } from '../../validation/zodError.js';
 import { getPricingCategories } from '../../services/pricing.js';
 import { generateBibPdf, BibEntry } from '../../services/bibPdfService.js';
 import { registrationOrder, registrationWhere, type ListQuery } from '../../services/registrations/adminList.js';
@@ -148,4 +151,15 @@ adminBibsRouter.get('/generate/download/:jobId', requireAdmin, (req: Authenticat
 
     // Free memory after download
     jobs.delete(jobId);
+});
+
+// Riders with a place and no bib get theirs (the list shows them with ?bib=missing).
+adminBibsRouter.post('/assign-missing', requireAdmin, async (req: AuthenticatedRequest, res, next) => {
+    try {
+        const body = z.object({ year: z.number().int().min(2020).max(2100) }).strict().safeParse(req.body ?? {});
+        if (!body.success) return res.status(400).json(zodToApiError(body.error));
+        res.json(await assignMissingBibs(body.data.year));
+    } catch (err) {
+        next(err);
+    }
 });

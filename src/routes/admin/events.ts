@@ -3,6 +3,7 @@
  *
  *   GET    /api/v1/admin/events                         every event, newest first
  *   POST   /api/v1/admin/events                         create a year (copies the previous year's pricing and circuits)
+ *   GET    /api/v1/admin/events/:year/readiness         what must be in place before registration opens
  *   PATCH  /api/v1/admin/events/:year                   edit name, date, prices, rider cap, open/close times
  *   POST   /api/v1/admin/events/:year/:what/open        what = registration | raffle | feedback; opens it now
  *   POST   /api/v1/admin/events/:year/:what/close       closes it now
@@ -17,7 +18,8 @@ import { z } from 'zod';
 import { prisma } from '../../storage/prisma.js';
 import { requireAdmin, requireRole } from '../../middleware/auth.js';
 import { zodToApiError } from '../../validation/zodError.js';
-import { currentEvent, pickCurrent, publicEvent, type EventRow } from '../../services/events.js';
+import { currentEvent, pickCurrent, publicEvent, raffleOpen, registrationOpen, type EventRow } from '../../services/events.js';
+import { readiness } from '../../services/readiness.js';
 import { clearPricingCache } from '../../services/pricing.js';
 import { copyCircuits } from '../../services/circuits.js';
 
@@ -68,6 +70,8 @@ function toData(input: z.infer<typeof updateSchema>) {
     return { ...rest, ...(date !== undefined ? { date: date ? new Date(`${date}T00:00:00Z`) : null } : {}) };
 }
 
+const DEFAULT_RIDER_CAP = 2000;
+
 type Window = 'registration' | 'raffle' | 'feedback';
 const WINDOW_KEYS = {
     registration: ['registrationOpensAt', 'registrationClosesAt'],
@@ -75,6 +79,7 @@ const WINDOW_KEYS = {
     feedback: ['feedbackOpensAt', 'feedbackClosesAt'],
 } as const satisfies Record<Window, readonly [string, string]>;
 
+const NO_DATE = { error: { code: 'NO_DATE', message: 'Set the ride date first. Ages and categories are counted on it.' } };
 const notFound = (res: Response, year: number) =>
     res.status(404).json({ error: { code: 'NOT_FOUND', message: `There is no ${year} event.` } });
 
@@ -101,12 +106,14 @@ adminEventsRouter.post('/', requireRole('super_admin'), async (req, res, next) =
         if (await prisma.event.findUnique({ where: { year } })) {
             return res.status(409).json({ error: { code: 'EXISTS', message: `The ${year} event already exists.` } });
         }
-        const source = copyPricingFrom
-            ?? (await prisma.event.findFirst({ where: { year: { lt: year } }, orderBy: { year: 'desc' } }))?.year;
+        const before = await prisma.event.findFirst({ where: copyPricingFrom ? { year: copyPricingFrom } : { year: { lt: year } }, orderBy: { year: 'desc' } });
+        const source = copyPricingFrom ?? before?.year;
+        // What the admin left out starts as the year before; the rider limit as decided for 2027.
+        const start = { riderCap: DEFAULT_RIDER_CAP, ...(before ? { rafflePrice: before.rafflePrice, bikeHirePrice: before.bikeHirePrice } : {}) };
 
         const event = await prisma.$transaction(async (tx) => {
             const created = await tx.event.create({
-                data: { year, name: fields.name ?? `Ride With The Warriors ${year}`, ...toData(fields) },
+                data: { year, name: fields.name ?? `Ride With The Warriors ${year}`, ...start, ...toData(fields) },
             });
             if (source !== undefined) {
                 // Circuits first: their trigger links the copied prices to them.
@@ -130,6 +137,17 @@ adminEventsRouter.post('/', requireRole('super_admin'), async (req, res, next) =
     }
 });
 
+adminEventsRouter.get('/:year/readiness', async (req, res, next) => {
+    try {
+        const year = yearSchema.safeParse(req.params.year);
+        const event = year.success ? await prisma.event.findUnique({ where: { year: year.data } }) : null;
+        if (!event) return notFound(res, Number(req.params.year));
+        res.json(await readiness(event));
+    } catch (err) {
+        next(err);
+    }
+});
+
 adminEventsRouter.patch('/:year', requireRole('super_admin'), async (req, res, next) => {
     try {
         const year = yearSchema.safeParse(req.params.year);
@@ -137,7 +155,9 @@ adminEventsRouter.patch('/:year', requireRole('super_admin'), async (req, res, n
         const parsed = updateSchema.safeParse(req.body ?? {});
         if (!parsed.success) return res.status(400).json(zodToApiError(parsed.error));
 
-        if (!await prisma.event.findUnique({ where: { year: year.data } })) return notFound(res, year.data);
+        const was = await prisma.event.findUnique({ where: { year: year.data } });
+        if (!was) return notFound(res, year.data);
+        if (was.date && parsed.data.date === null && (registrationOpen(was) || raffleOpen(was))) return res.status(400).json(NO_DATE);
         const event = await prisma.event.update({ where: { year: year.data }, data: toData(parsed.data) });
         const pricingCategories = await prisma.pricingCategory.count({ where: { eventYear: year.data } });
         res.json({ event: adminView(event, pricingCategories, (await currentEvent()).year === year.data) });
@@ -167,6 +187,7 @@ adminEventsRouter.post('/:year/:what/:action', requireRole('super_admin'), async
             if (what !== 'feedback' && current.year !== event.year) {
                 return res.status(400).json({ error: { code: 'NOT_CURRENT', message: `Only the current event (${current.year}) can be opened.` } });
             }
+            if (what !== 'feedback' && !event.date) return res.status(400).json(NO_DATE);
             if (what === 'registration' && await prisma.pricingCategory.count({ where: { eventYear: event.year } }) === 0) {
                 return res.status(400).json({ error: { code: 'NO_PRICING', message: `The ${event.year} event has no pricing categories yet.` } });
             }

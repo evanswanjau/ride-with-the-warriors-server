@@ -146,14 +146,14 @@ describe.skipIf(!hasDb)('Events and per-year numbering', () => {
     });
 
     it('registration cannot open for a year without circuits', async () => {
-        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR });
+        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR, date: '2027-07-04' });
         await prisma.eventCircuit.deleteMany({ where: { eventYear: YEAR } });
         const res = await request.post(`/api/v1/admin/events/${YEAR}/registration/open`).set(admin);
         expect(res.body.error.code).toBe('NO_CIRCUITS');
     });
 
     it('registration opens and closes from admin; only the current event can open', async () => {
-        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR });
+        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR, date: '2027-07-04' });
         const token = await login(`opener${uniq()}@example.com`);
         const register = () => enter({ Authorization: `Bearer ${token}` }, { circuitId: 'recon', type: 'individual' }, [rider(uniq().slice(-8))]);
 
@@ -181,7 +181,7 @@ describe.skipIf(!hasDb)('Events and per-year numbering', () => {
     });
 
     it('a rider paid in 2026 is not a duplicate in 2027', async () => {
-        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR });
+        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR, date: '2027-07-04' });
         await request.post(`/api/v1/admin/events/${YEAR}/registration/open`).set(admin);
         const idNumber = uniq().slice(-8);
         await paidRow(2026, null, idNumber);
@@ -192,7 +192,7 @@ describe.skipIf(!hasDb)('Events and per-year numbering', () => {
     });
 
     it('2027 bibs start again at the bottom of each range, with 2027 prices', async () => {
-        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR });
+        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR, date: '2027-07-04' });
         const cat = await prisma.pricingCategory.findFirstOrThrow({ where: { eventYear: 2026, circuitId: 'recon', type: 'individual', categoryName: 'Individual' } });
         const first = cat.regRange.split(/[–-]/)[0].trim();
         await paidRow(2026, first);
@@ -211,7 +211,7 @@ describe.skipIf(!hasDb)('Events and per-year numbering', () => {
     });
 
     it('2027 raffle tickets use the 2027 price and numbers start at AA001', async () => {
-        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR, rafflePrice: 1200 });
+        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR, date: '2027-07-04', rafflePrice: 1200 });
         await prisma.raffleTicket.create({ data: { id: randomUUID(), eventYear: 2026, firstName: 'Old', lastName: 'Ticket', email: 'old@example.com', status: 'PAID', ticketNumber: 'AA001' } });
 
         const token = await login(`raffle${uniq()}@example.com`);
@@ -250,7 +250,7 @@ describe.skipIf(!hasDb)('Bike stock and donations per event', () => {
     afterAll(cleanup);
 
     it('stops bike hires when the event stock is booked, and frees a bike on cancel', async () => {
-        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR, bikeStock: 1 });
+        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR, date: '2027-07-04', bikeStock: 1 });
         await request.post(`/api/v1/admin/events/${YEAR}/registration/open`).set(admin);
         expect((await request.get('/api/v1/events/current')).body.event).toMatchObject({ bikeStock: 1, bikesLeft: 1 });
 
@@ -274,7 +274,7 @@ describe.skipIf(!hasDb)('Bike stock and donations per event', () => {
     });
 
     it('donations count towards the current event', async () => {
-        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR });
+        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR, date: '2027-07-04' });
         const res = await request.post('/api/v1/donations').send({ amount: 500, name: 'Kind Person', email: 'kind@example.com' });
         expect(res.status).toBe(201);
         expect((await prisma.donation.findUniqueOrThrow({ where: { id: res.body.donationId } })).eventYear).toBe(YEAR);

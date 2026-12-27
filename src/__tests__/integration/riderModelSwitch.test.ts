@@ -88,7 +88,7 @@ describe.skipIf(!hasDb)('Registrations on the new model', () => {
         expect(profile.tshirtSize).toBe('M');
 
         // 2027 opens; the same person registers with a new t-shirt size.
-        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR });
+        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR, date: '2027-07-04' });
         await request.post(`/api/v1/admin/events/${YEAR}/registration/open`).set(admin);
         const created = await enter(auth, { circuitId: 'recon', type: 'individual' }, [rider({ tshirtSize: 'XL' })]);
         expect(created.status).toBe(201);
@@ -126,7 +126,7 @@ describe.skipIf(!hasDb)('Registrations on the new model', () => {
     it('editing a draft keeps its one group; cancelling cancels the group', async () => {
         const { token } = await login(`draft${uniq()}@example.com`);
         const auth = { Authorization: `Bearer ${token}` };
-        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR });
+        await request.post('/api/v1/admin/events').set(admin).send({ year: YEAR, date: '2027-07-04' });
         await request.post(`/api/v1/admin/events/${YEAR}/registration/open`).set(admin);
 
         const first = await enter(auth, { circuitId: 'recon', type: 'individual' }, [rider({ idNumber: '99887766' })]);

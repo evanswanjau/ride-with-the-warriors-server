@@ -9,6 +9,7 @@ import type { Prisma, RegistrationStatus } from '../../generated/client/index.js
 import { prisma } from '../../storage/prisma.js';
 import { AGE_BANDS } from '../dashboardStats.js';
 import { yearParam } from '../events.js';
+import { missingBibWhere } from '../numbering.js';
 import { createdWhere, DAY_MS, known, listOf, phoneStarts, searchTerms, type ListQuery } from '../adminFilters.js';
 
 type Where = Prisma.RegistrationWhereInput;
@@ -92,6 +93,9 @@ function listWhere(q: ListQuery, now: Date, without?: Ticked | 'status'): Where 
     and.push(...createdWhere(q));
     // ?bib=true: only riders who have a bib number, for the Bibs page and its PDF.
     if (q.bib === 'true') and.push({ bibNumber: { not: null } });
+
+    // ?bib=missing: riders with a place who have none yet.
+    if (q.bib === 'missing') and.push(missingBibWhere);
 
     for (const key of Object.keys(TICKED) as Ticked[]) {
         const values = listOf(q[key]);
