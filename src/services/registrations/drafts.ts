@@ -9,6 +9,7 @@
  * (services/registrations/draftPricing.ts) and is refused while an M-Pesa prompt for it is in
  * progress (a late success would pay the old amount).
  */
+import { DraftError } from './draftError.js';
 import { randomUUID } from 'crypto';
 import type { Prisma, RegistrationGroup } from '../../generated/client/index.js';
 import { prisma } from '../../storage/prisma.js';
@@ -25,11 +26,7 @@ import { waitlistPlace } from './waitlist.js';
 type Tx = Prisma.TransactionClient;
 
 /** A refusal with its HTTP status and code; routes send it as { error: { code, message, details } }. */
-export class DraftError extends Error {
-    constructor(public status: number, public code: string, message: string, public details?: Record<string, unknown>) {
-        super(message);
-    }
-}
+export { DraftError };
 
 export const draftKeyOf = (accountId: string, eventYear: number) => `${accountId}:${eventYear}`;
 

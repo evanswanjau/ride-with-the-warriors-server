@@ -21,7 +21,7 @@ import { IN_FLIGHT_MS } from '../payments.js';
 import { holdRiderPlace, releaseRiderPlace } from '../riderCap.js';
 import { amountDue } from './entries.js';
 import { DraftError } from './drafts.js';
-import { hashToken, newToken, payLink, queueLinkMessage } from './entryMessages.js';
+import { hashToken, newToken, payLink, messagesTo, queueLinkMessage, sendableLinks } from './entryMessages.js';
 import { capRefusal, freshDraft, missingForPayment, refusal, sendPrompt, type PaymentReply } from './entryPayment.js';
 import { splitEvenly } from './riderRows.js';
 import { settleRiderPaid } from './settlement.js';
@@ -80,11 +80,14 @@ export async function makeShareLink(riderId: string): Promise<string> {
     return payLink(token);
 }
 
+const shareKey = (riderId: string) => `team-share:${riderId}`;
+
 async function sendRiderLink(entry: RegistrationGroup, rider: Registration, eventName: string, send: boolean): Promise<SentLink> {
     const link = await makeShareLink(rider.id);
     const amount = rider.amountKes ?? 0;
     const team = entry.teamName ? `team ${entry.teamName}` : 'your team';
     const sentTo = send ? await queueLinkMessage({
+        accountId: entry.accountId!, linkKey: shareKey(rider.id),
         phone: rider.phoneNumber, email: rider.email, link,
         sms: `Hi ${rider.firstName}, pay your KES ${amount} share for ${team} at ${eventName} here:`,
         subject: `Pay your share for ${eventName}`,
@@ -113,8 +116,10 @@ export async function sendShareLinks(accountId: string, entryId: string, opts: {
         throw new DraftError(409, 'ALREADY_PAID', 'This rider has paid.');
     }
     const event = await eventForYear(entry.eventYear);
+    const send = opts.send !== false;
+    const due = !send ? riders : (await sendableLinks(accountId, riders.map(r => ({ rider: r, linkKey: shareKey(r.id), messages: messagesTo({ phone: r.phoneNumber, email: r.email }) })))).map(d => d.rider);
     const links: SentLink[] = [];
-    for (const r of riders) links.push(await sendRiderLink(entry, r, event.name, opts.send !== false));
+    for (const r of due) links.push(await sendRiderLink(entry, r, event.name, send));
     return { entryId: entry.id, riders: links };
 }
 

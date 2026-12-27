@@ -120,6 +120,8 @@ describe.skipIf(!hasDb)('Team invites', () => {
         const captain = await captainWithTeam();
         const inv = await request.post('/api/v1/entries/draft/invites').set(captain.headers).send({ members: [{ firstName: 'Jo', phone: '0712000099' }] });
         const old = inv.body.invites[0].link.split('/join/')[1];
+        // The same person hears again after a minute at the earliest.
+        await prisma.notification.updateMany({ data: { createdAt: new Date(Date.now() - 61_000) } });
         const again = await request.post('/api/v1/entries/draft/invites/send').set(captain.headers).send({ inviteIds: [inv.body.invites[0].id] });
         const fresh = again.body.invites[0].link.split('/join/')[1];
         expect(fresh).not.toBe(old);

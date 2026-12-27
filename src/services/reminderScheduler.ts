@@ -131,6 +131,8 @@ async function remindRiders(event: EventRow, mail: MailEvent, daysLeft: number) 
     if (!reminder) return;
     const { type, when, close } = reminder;
     const day = event.date!.toISOString().slice(0, 10);
+    // "Tomorrow" and "today" are only true until midnight in Kenya.
+    const expiresAt = new Date(event.date!.getTime() - (daysLeft - 1) * DAY_MS - NAIROBI_MS);
     const riders = await prisma.registration.findMany({
         where: { eventYear: event.year, status: { in: [...PAID_RIDER_STATUSES] } },
         select: {
@@ -148,10 +150,10 @@ async function remindRiders(event: EventRow, mail: MailEvent, daysLeft: number) 
         if (phone) {
             const times = startTimes(mail, circuitId);
             const start = !times ? '' : circuitId === 'family' ? ` Starts from ${times.flagOff}.` : ` Call to riders ${times.callToRiders}, flag off ${times.flagOff}.`;
-            await smsService.sendSMS([phone], `Hi ${r.firstName}, ${mail.name} ${when}! ${r.bibNumber ? `Your bib is ${r.bibNumber}.` : `Bib: ${bibText().toLowerCase()}.`}${start} ${close}`, { template: `sms:${type}`, dedupeKey: `sms:${type}:${r.id}:${day}` });
+            await smsService.sendSMS([phone], `Hi ${r.firstName}, ${mail.name} ${when}! ${r.bibNumber ? `Your bib is ${r.bibNumber}.` : `Bib: ${bibText().toLowerCase()}.`}${start} ${close}`, { template: `sms:${type}`, dedupeKey: `sms:${type}:${r.id}:${day}`, expiresAt });
         }
         if (email) {
-            await sendEmail(r.id, type, { ...r, email, circuitId, totalAmount: r.amountKes ?? 0, category: r.category || undefined, teamName: entry?.teamName || undefined }, { event: mail, dedupeKey: `email:${type}:${r.id}:${day}` });
+            await sendEmail(r.id, type, { ...r, email, circuitId, totalAmount: r.amountKes ?? 0, category: r.category || undefined, teamName: entry?.teamName || undefined }, { event: mail, dedupeKey: `email:${type}:${r.id}:${day}`, expiresAt });
         }
     }
 }

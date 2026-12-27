@@ -13,7 +13,7 @@ import { eventForYear, type EventRow } from '../events.js';
 import { findCircuit } from '../circuits.js';
 import { DraftError, withDraft, withDraftById } from './drafts.js';
 import { insertRider, profileFor } from './draftRiders.js';
-import { hashToken, inviteLink, newToken, queueLinkMessage } from './entryMessages.js';
+import { hashToken, inviteLink, messagesTo, newToken, queueLinkMessage, sendableLinks } from './entryMessages.js';
 import type { DraftRiderInput } from '../../validation/draftSchemas.js';
 
 type Tx = Prisma.TransactionClient;
@@ -41,12 +41,15 @@ export async function nextInvitePosition(tx: Tx, entryId: string): Promise<numbe
     return (last._max.position ?? -1) + 1;
 }
 
+const inviteKey = (inviteId: string) => `team-invite:${inviteId}`;
+
 /** Queues the invite message for each issued link. */
 async function sendLinks(captain: Account, entry: Pick<RegistrationGroup, 'teamName'>, event: EventRow, issued: Issued[]) {
     for (const { invite, token } of issued) {
         const hello = invite.firstName ? `Hi ${invite.firstName}, ` : '';
         const team = entry.teamName ? `team ${entry.teamName}` : 'their team';
         await queueLinkMessage({
+            accountId: captain.id, linkKey: inviteKey(invite.id),
             phone: invite.phone, email: invite.email, link: inviteLink(token),
             sms: `${hello}${captain.firstName} added you to ${team} for ${event.name}. Fill in your details here:`,
             subject: `${captain.firstName} added you to ${team} for ${event.name}`,
@@ -72,6 +75,7 @@ async function issueLinks(tx: Tx, invites: TeamInvite[]): Promise<Issued[]> {
 
 /** Invites members to the captain's team draft; sends the links unless `send` is false. */
 export async function inviteMembers(captain: Account, event: EventRow, members: InviteMember[], send = true) {
+    if (send) await sendableLinks(captain.id, members.map((m, i) => ({ linkKey: `new:${i}`, messages: messagesTo(m) })));
     const { entryId, result } = await withDraft(captain.id, event, async (tx, entry) => {
         if (entry.type !== 'team') throw notTeam();
         const room = await roomLeft(tx, entry);
@@ -96,7 +100,8 @@ export async function sendInvites(captain: Account, event: EventRow, inviteIds?:
             where: { entryId: entry.id, status: 'PENDING', ...(inviteIds ? { id: { in: inviteIds } } : { sentAt: null }) },
             take: 20,
         });
-        return { entry, issued: await issueLinks(tx, invites) };
+        const due = await sendableLinks(captain.id, invites.map(invite => ({ invite, linkKey: inviteKey(invite.id), messages: messagesTo(invite) })));
+        return { entry, issued: await issueLinks(tx, due.map(d => d.invite)) };
     });
     await sendLinks(captain, result.entry, event, result.issued);
     return { entryId, invites: result.issued.map(i => ({ id: i.invite.id, link: inviteLink(i.token) })) };

@@ -11,7 +11,12 @@ import { getConfirmationEmail, getPaymentReminderEmail, getEventReminderEmail, g
 
 // --- SMTP SETUP ---
 
-const transporter = nodemailer.createTransport(smtpOptions());
+const transporter = nodemailer.createTransport({
+  ...smtpOptions(),
+  // A few connections are kept and shared: the outbox sends several emails at once.
+  pool: true, maxConnections: 5,
+  connectionTimeout: 15_000, greetingTimeout: 15_000, socketTimeout: 40_000,
+});
 
 /**
  * SMTP settings. STARTTLS is used whenever the server offers it (it used to be switched
@@ -58,7 +63,7 @@ export function smtpOptions(env: NodeJS.ProcessEnv = process.env) {
 
 const RAFFLE_CONFIRMATION = 'email:raffle-confirmation';
 
-type QueueOpts = { template: string; dedupeKey?: string; meta?: Record<string, unknown> };
+type QueueOpts = { template: string; dedupeKey?: string; meta?: Record<string, unknown>; expiresAt?: Date };
 
 const recipientOf = (to: unknown) => (Array.isArray(to) ? to.join(', ') : String(to ?? ''));
 
@@ -71,6 +76,7 @@ async function queueMail(mail: MailInput, opts: QueueOpts): Promise<boolean> {
     payload: serializeMail({ from: EMAIL_FROM, ...mail }),
     dedupeKey: opts.dedupeKey,
     meta: opts.meta,
+    expiresAt: opts.expiresAt,
   });
   return true;
 }
@@ -222,7 +228,7 @@ export async function sendEmail(
   registrationId: string,
   type: EmailType,
   data: RegistrationData,
-  opts: { force?: boolean; event?: MailEvent; payUrl?: string; /** The reminder's own key; it decides alone whether this was sent. */ dedupeKey?: string } = {}
+  opts: { force?: boolean; event?: MailEvent; payUrl?: string; /** The reminder's own key; it decides alone whether this was sent. */ dedupeKey?: string; expiresAt?: Date } = {}
 ): Promise<boolean> {
   if (!opts.force && !opts.dedupeKey && await wasEmailSent(registrationId, type)) {
     console.log(`[Email] Skipping ${type} for ${registrationId} - already sent`);
@@ -266,6 +272,7 @@ export async function sendEmail(
         template: `email:${type}`,
         dedupeKey: opts.dedupeKey ?? (opts.force ? `${key}:resend:${Date.now()}` : key),
         meta: { emailLog: { registrationId, type } },
+        expiresAt: opts.expiresAt,
       },
     );
   } catch (error) {

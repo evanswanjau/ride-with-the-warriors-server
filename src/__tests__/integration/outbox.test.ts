@@ -174,6 +174,27 @@ describe.skipIf(!hasDb)('Notification outbox', () => {
             expect(await prisma.notification.count({ where: { status: 'PENDING' } })).toBe(3);
         });
 
+        it('sends ten at a time and clears 100 in one run', async () => {
+            let now = 0, most = 0;
+            registerDeliverer('SMS', async () => { most = Math.max(most, ++now); await new Promise(r => setTimeout(r, 20)); now--; });
+            await prisma.notification.createMany({ data: Array.from({ length: 100 }, (_, i) => ({ channel: 'SMS', recipient: `2547${i}`, template: 't', payload: { message: 'x' }, dedupeKey: `n${i}` })) });
+            expect((await processOutbox()).sent).toBe(100);
+            expect(most).toBe(10);
+        });
+
+        it('a message to one person does not wait behind a message to everyone', async () => {
+            await enqueue({ channel: 'SMS', recipient: '254700000001', template: 'sms:bulk', payload: { message: 'all' } });
+            await enqueue({ channel: 'SMS', recipient: '254700000002', template: 'sms:team-invite', payload: { message: 'one' } });
+            await processOutbox({ limit: 1 });
+            expect(sent.map(s => s.payload.message)).toEqual(['one']);
+            await processOutbox({ limit: 1 });
+            expect(sent.map(s => s.payload.message)).toEqual(['one', 'all']);
+        });
+
+        it('keeps trying for most of a day', () => {
+            expect(RETRY_DELAYS_MS.map(ms => ms / 60_000)).toEqual([1, 5, 30, 120, 360, 720]);
+        });
+
         it('with MESSAGING_DISABLED rows end as SUPPRESSED and nothing is delivered', async () => {
             process.env.MESSAGING_DISABLED = 'true';
             await smsService.sendSMS(['0711000111'], 'Hello');

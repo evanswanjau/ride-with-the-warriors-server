@@ -100,6 +100,9 @@ export type SendSmsOptions = {
     template?: string;
     /** Idempotency key; with several recipients each gets `<key>:<number>`. */
     dedupeKey?: string;
+    meta?: Record<string, unknown>;
+    /** Not sent after this (services/outbox.ts). */
+    expiresAt?: Date;
     /** Send now instead of queuing (login codes only). Not retried. */
     immediate?: boolean;
 };
@@ -127,7 +130,7 @@ export const smsService = {
                     });
                     if (ok) successCount++; else failedCount++;
                 } else {
-                    await enqueue({ channel: 'SMS', recipient: n, template, payload: { message }, dedupeKey: keyFor(n) });
+                    await enqueue({ channel: 'SMS', recipient: n, template, payload: { message }, dedupeKey: keyFor(n), meta: opts.meta, expiresAt: opts.expiresAt });
                     successCount++;
                 }
             } catch (err) {
