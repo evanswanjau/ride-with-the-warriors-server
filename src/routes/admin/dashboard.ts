@@ -6,11 +6,14 @@ import { Router } from 'express';
 import { prisma } from '../../storage/prisma.js';
 import { requireAdmin } from '../../middleware/auth.js';
 import { yearParam } from '../../services/events.js';
-import { ageBands, byCircuit, dailyStats, hourly, PAID_RIDER, raffleTotals, recentActivity, registrationTotals } from '../../services/dashboardStats.js';
+import { ageBands, byCircuit, dailyStats, hourly, latestActivity, moneyReceived, PAID_RIDER, raffleTotals, recentActivity, registrationTotals } from '../../services/dashboardStats.js';
+import { paymentProblems, PROBLEM_KINDS } from '../../services/paymentProblems.js';
 
 export const adminDashboardRouter = Router();
 
 const GENDER_COLORS: Record<string, string> = { MALE: '#4caf50', FEMALE: '#f59e0b', OTHER: '#6b7280' };
+/** Rows of each kind of payment problem sent with the dashboard; the Payments page lists them all. */
+const PROBLEM_ROWS = 4;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const shortDate = (d: Date) => new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1).toLowerCase() : '');
@@ -23,7 +26,7 @@ adminDashboardRouter.get('/', requireAdmin, async (req, res) => {
         const now = new Date();
         const from = new Date(now.getTime() - 180 * DAY_MS); // 6 months; the client slices per chart
 
-        const [regs, raffle, staleUnpaid, checkouts, days, hours, ages, circuits, tshirts, genders, [recentRegs, recentPayments, recentRaffle]] = await Promise.all([
+        const [regs, raffle, staleUnpaid, checkouts, days, hours, ages, circuits, tshirts, genders, [recentRegs, recentPayments, recentRaffle], money, problems, latest] = await Promise.all([
             registrationTotals(year),
             raffleTotals(year),
             prisma.registration.count({ where: { ...where, status: 'UNPAID', createdAt: { lt: new Date(now.getTime() - 2 * DAY_MS) } } }),
@@ -35,6 +38,9 @@ adminDashboardRouter.get('/', requireAdmin, async (req, res) => {
             prisma.registration.groupBy({ by: ['tshirtSize'], where: { ...where, status: { in: [...PAID_RIDER] } }, _count: true }),
             prisma.registration.groupBy({ by: ['gender'], where: { ...where, status: { in: [...PAID_RIDER] } }, _count: true }),
             recentActivity(year),
+            moneyReceived(year),
+            paymentProblems(year),
+            latestActivity(year),
         ]);
 
         const hourMap = new Map(hours.map(h => [h.hour, h.registrations]));
@@ -77,7 +83,7 @@ adminDashboardRouter.get('/', requireAdmin, async (req, res) => {
                 registrationRevenue: regs.revenue,
                 pulse: { staleUnpaid, avgPerDay: Math.round(regs.total / 30) || 0 },
             },
-            dailyStats: days.map(d => ({ date: shortDate(d.date), revenue: Number(d.revenue), registrations: d.registrations, paid: d.paid })),
+            dailyStats: days.map(d => ({ day: d.date.toISOString().slice(0, 10), date: shortDate(d.date), revenue: Number(d.revenue), registrations: d.registrations, paid: d.paid, unpaid: d.unpaid, cancelled: d.cancelled })),
             statusTrend: days.map(d => ({ date: shortDate(d.date), paid: d.paid, unpaid: d.unpaid, cancelled: d.cancelled })),
             hourlyIntensity: Array.from({ length: 24 }, (_, h) => ({ hour: `${h.toString().padStart(2, '0')}:00`, registrations: hourMap.get(h) || 0 })),
             ageDistribution: ages,
@@ -105,6 +111,13 @@ adminDashboardRouter.get('/', requireAdmin, async (req, res) => {
             byCircuit: circuits.byCircuit,
             revenueByCircuit: circuits.revenueByCircuit,
             activityFeed,
+            circuits: circuits.circuits,
+            money,
+            paymentProblems: PROBLEM_KINDS.map(kind => {
+                const ofKind = problems.filter(p => p.kind === kind);
+                return { kind, count: ofKind.length, rows: ofKind.slice(0, PROBLEM_ROWS) };
+            }),
+            latest,
         });
     } catch (error) {
         console.error('Dashboard Stats error:', error);

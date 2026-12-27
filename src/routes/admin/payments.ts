@@ -5,6 +5,7 @@ import { requireAdmin, type AuthenticatedRequest } from '../../middleware/auth.j
 import { reconcilePayments, unresolvedExpired } from '../../services/reconciliation.js';
 import { resolveFlaggedPayment } from '../../services/payments.js';
 import { yearParam } from '../../services/events.js';
+import { paymentProblems } from '../../services/paymentProblems.js';
 
 const STATES: PaymentState[] = ['PENDING', 'PAID', 'FAILED', 'EXPIRED', 'FLAGGED'];
 
@@ -39,6 +40,11 @@ adminPaymentsRouter.get('/', requireAdmin, async (req, res) => {
             // An unknown status matches nothing, as the text column did.
             where.state = STATES.includes(state) ? state : { in: [] };
         }
+        // ?problem=all | FAILED | EXPIRED | FLAGGED: only what still needs attention, as the Overview counts it.
+        const wanted = req.query.problem ? String(req.query.problem).toUpperCase() : null;
+        const problems = wanted ? (await paymentProblems(yearParam(req.query.year))).filter(p => wanted === 'ALL' || p.kind === wanted) : [];
+        const problemById = new Map(problems.map(p => [p.id, p]));
+        if (wanted) where.id = { in: [...problemById.keys()] };
         if (registrationId) where.registrationId = String(registrationId);
         if (search) {
             const s = String(search).trim();
@@ -78,6 +84,7 @@ adminPaymentsRouter.get('/', requireAdmin, async (req, res) => {
                 ...p,
                 bibNumber: p.registrationId ? bibById.get(p.registrationId) ?? null : null,
                 ticketNumbers: raffleTickets.map(j => j.raffleTicket.ticketNumber).filter(Boolean),
+                ...(wanted ? { problem: { name: problemById.get(p.id)?.name ?? null, reason: problemById.get(p.id)?.reason ?? null } } : {}),
             })),
             pagination: {
                 total,

@@ -1,5 +1,5 @@
 import { Router, type Response } from 'express';
-import type { Prisma } from '../../generated/client/index.js';
+import type { Prisma, RegistrationStatus } from '../../generated/client/index.js';
 import { prisma } from '../../storage/prisma.js';
 import { z } from 'zod';
 import { requireAdmin, AuthenticatedRequest } from '../../middleware/auth.js';
@@ -30,7 +30,6 @@ adminRegistrationsRouter.get('/', requireAdmin, async (req, res) => {
         if (year) where.eventYear = year;
         // Circuit, type and team name are the entry's.
         if (circuitId || type) where.registrationGroup = { ...(circuitId ? { circuitId: String(circuitId) } : {}), ...(type ? { type: String(type) } : {}) };
-        if (status) where.status = status as Prisma.RegistrationWhereInput['status'];
         if (category) where.category = category as string;
         if (isMilitary !== undefined && isMilitary !== '') {
             where.isMilitary = isMilitary === 'true';
@@ -42,22 +41,29 @@ adminRegistrationsRouter.get('/', requireAdmin, async (req, res) => {
 
         // Efficient flat column search
         if (search) {
-            const s = String(search);
-            where.OR = [
-                { id: { contains: s, mode: 'insensitive' } },
-                { bibNumber: { contains: s, mode: 'insensitive' } },
-                { firstName: { contains: s, mode: 'insensitive' } },
-                { lastName: { contains: s, mode: 'insensitive' } },
-                { email: { contains: s, mode: 'insensitive' } },
-                { phoneNumber: { contains: s, mode: 'insensitive' } },
-                { registrationGroup: { teamName: { contains: s, mode: 'insensitive' } } },
-                { guardianName: { contains: s, mode: 'insensitive' } }
-            ];
+            // Every word has to match something, so a full name ("Kiptoo Owino") finds the rider.
+            where.AND = String(search).trim().split(/\s+/).map(s => ({
+                OR: [
+                    { id: { contains: s, mode: 'insensitive' } },
+                    { bibNumber: { contains: s, mode: 'insensitive' } },
+                    { firstName: { contains: s, mode: 'insensitive' } },
+                    { lastName: { contains: s, mode: 'insensitive' } },
+                    { email: { contains: s, mode: 'insensitive' } },
+                    { phoneNumber: { contains: s, mode: 'insensitive' } },
+                    { registrationGroup: { teamName: { contains: s, mode: 'insensitive' } } },
+                    { guardianName: { contains: s, mode: 'insensitive' } },
+                ],
+            }));
         }
+
+        // Counts per status for the same search, so the page can show them beside each status.
+        const byStatus = prisma.registration.groupBy({ by: ['status'], where: { ...where }, _count: true });
+        // One status, or several with commas (PAID,CONFIRMED).
+        if (status) where.status = { in: String(status).split(',') as RegistrationStatus[] };
 
         // Rider rows with their entry's price and categories (the entry holds them now). The
         // stored form (payload) is not returned.
-        const [rows, total] = await Promise.all([
+        const [rows, total, counts] = await Promise.all([
             prisma.registration.findMany({
                 where,
                 skip,
@@ -66,7 +72,8 @@ adminRegistrationsRouter.get('/', requireAdmin, async (req, res) => {
                 omit: OLD_RIDER_COLUMNS,
                 include: { registrationGroup: { select: { pricing: true, classifications: true } } },
             }),
-            prisma.registration.count({ where })
+            prisma.registration.count({ where }),
+            byStatus,
         ]);
         const registrations = rows.map(({ registrationGroup, ...reg }) => ({
             ...reg,
@@ -76,6 +83,7 @@ adminRegistrationsRouter.get('/', requireAdmin, async (req, res) => {
 
         res.json({
             registrations,
+            counts: Object.fromEntries(counts.map(c => [c.status, c._count])),
             pagination: {
                 total,
                 pages: Math.ceil(total / limit),
