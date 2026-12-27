@@ -29,6 +29,7 @@ async function confirmRiders(entryId: string, riders: NumberedRider[]) {
     await Promise.allSettled(riders.filter(r => r.email && r.status !== 'CANCELLED' && r.status !== 'UNPAID').map(r =>
         sendConfirmationEmail({
             id: r.id,
+            eventYear: r.eventYear,
             bibNumber: r.bibNumber,
             firstName: r.firstName,
             lastName: r.lastName,

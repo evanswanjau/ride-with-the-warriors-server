@@ -5,7 +5,7 @@ import { messagingDisabled, logSuppressed, applyEmailAllowlist } from '../utils/
 import { prisma } from '../storage/prisma.js';
 import { generateRaffleTicketPdf } from './pdfService.js';
 import { enqueue, sendNow, registerDeliverer, setOutboxHooks, serializeMail, deserializeMail, type EmailPayload, type MailInput } from './outbox.js';
-import { EMAIL_FROM, SUPPORT_EMAIL, C, EmailType, RegistrationData, RaffleTicketData, EnquiryData, renderIdBlock, getEmailTemplate, formatBulkEmailBody } from './emailLayout.js';
+import { EMAIL_FROM, SUPPORT_EMAIL, WEBSITE_URL, C, EmailType, RegistrationData, RaffleTicketData, EnquiryData, renderIdBlock, getEmailTemplate, escapeHtml, formatBulkEmailBody, mailEvent, type MailEvent } from './emailLayout.js';
 import { getConfirmationEmail, getPaymentReminderEmail, getEventReminderEmail, getRaffleConfirmationEmail, RafflePaymentReminderData, getRafflePaymentReminderEmail, getEnquiryAdminEmail, getEnquiryAckEmail } from './emailTemplates.js';
 
 
@@ -99,9 +99,10 @@ const today = () => new Date().toISOString().slice(0, 10);
 export async function sendRaffleEmail(
   ticketId: string,
   type: EmailType,
-  data: RaffleTicketData | RafflePaymentReminderData
+  data: RaffleTicketData | RafflePaymentReminderData,
+  opts: { event?: MailEvent; dedupeKey?: string } = {},
 ): Promise<boolean> {
-  if (await wasEmailSent(ticketId, type)) {
+  if (!opts.dedupeKey && await wasEmailSent(ticketId, type)) {
     console.log(`[Email] Skipping ${type} for Raffle ${ticketId} - already sent`);
     return true;
   }
@@ -115,7 +116,7 @@ export async function sendRaffleEmail(
  
   switch (type) {
     case 'raffle_payment_reminder_periodic':
-      emailContent = getRafflePaymentReminderEmail(data as RafflePaymentReminderData);
+      emailContent = getRafflePaymentReminderEmail(data as RafflePaymentReminderData, opts.event ?? await mailEvent());
       break;
     default:
       console.error(`[Email] Unknown raffle email type: ${type}`);
@@ -127,7 +128,7 @@ export async function sendRaffleEmail(
       { to: data.email, subject: emailContent.subject, html: emailContent.html },
       {
         template: `email:${type}`,
-        dedupeKey: `email:${type}:${ticketId}${type.includes('periodic') ? `:${today()}` : ''}`,
+        dedupeKey: opts.dedupeKey ?? `email:${type}:${ticketId}${type.includes('periodic') ? `:${today()}` : ''}`,
         meta: { emailLog: { registrationId: ticketId, type } },
       },
     );
@@ -161,9 +162,10 @@ export async function sendRaffleConfirmationEmail(
 }
 
 async function renderRaffleConfirmation(ticket: RaffleTicketData) {
-  const { subject, html } = getRaffleConfirmationEmail(ticket);
+  const event = await mailEvent(ticket.eventYear);
+  const { subject, html } = getRaffleConfirmationEmail(ticket, event);
   // One PDF with every ticket in this purchase
-  const pdfBuffer = await generateRaffleTicketPdf(ticket.ids.map(id => ({ id, firstName: ticket.firstName, lastName: ticket.lastName })));
+  const pdfBuffer = await generateRaffleTicketPdf(ticket.ids.map(id => ({ id, firstName: ticket.firstName, lastName: ticket.lastName })), event);
   return {
     from: EMAIL_FROM,
     to: ticket.email,
@@ -173,7 +175,7 @@ async function renderRaffleConfirmation(ticket: RaffleTicketData) {
   };
 }
 
-// --- SEND FUNCTIONS (unchanged) ---
+// --- SEND FUNCTIONS ---
 
 export async function sendEnquiryEmails(data: EnquiryData): Promise<{ success: boolean; error?: string }> {
   try {
@@ -220,9 +222,9 @@ export async function sendEmail(
   registrationId: string,
   type: EmailType,
   data: RegistrationData,
-  opts: { force?: boolean } = {}
+  opts: { force?: boolean; event?: MailEvent; payUrl?: string; /** The reminder's own key; it decides alone whether this was sent. */ dedupeKey?: string } = {}
 ): Promise<boolean> {
-  if (!opts.force && await wasEmailSent(registrationId, type)) {
+  if (!opts.force && !opts.dedupeKey && await wasEmailSent(registrationId, type)) {
     console.log(`[Email] Skipping ${type} for ${registrationId} - already sent`);
     return true;
   }
@@ -233,22 +235,23 @@ export async function sendEmail(
   }
 
   let emailContent: { subject: string; html: string };
+  const event = opts.event ?? await mailEvent(data.eventYear);
 
   switch (type) {
     case 'confirmation':
-      emailContent = getConfirmationEmail(data);
+      emailContent = getConfirmationEmail(data, event);
       break;
     case 'payment_reminder_periodic':
-      emailContent = getPaymentReminderEmail(data, "Your registration is still pending payment. Complete it to secure your spot.");
+      emailContent = getPaymentReminderEmail(data, event, opts.payUrl ?? WEBSITE_URL);
       break;
     case 'reminder_7d':
-      emailContent = getEventReminderEmail(data, 7);
+      emailContent = getEventReminderEmail(data, 7, event);
       break;
     case 'reminder_1d':
-      emailContent = getEventReminderEmail(data, 1);
+      emailContent = getEventReminderEmail(data, 1, event);
       break;
     case 'reminder_day':
-      emailContent = getEventReminderEmail(data, 0);
+      emailContent = getEventReminderEmail(data, 0, event);
       break;
     default:
       console.error(`[Email] Unknown email type: ${type}`);
@@ -261,7 +264,7 @@ export async function sendEmail(
       { to: data.email, subject: emailContent.subject, html: emailContent.html },
       {
         template: `email:${type}`,
-        dedupeKey: opts.force ? `${key}:resend:${Date.now()}` : key,
+        dedupeKey: opts.dedupeKey ?? (opts.force ? `${key}:resend:${Date.now()}` : key),
         meta: { emailLog: { registrationId, type } },
       },
     );
@@ -293,7 +296,7 @@ export async function sendAlertEmail(
       to,
       subject,
       text: message,
-      html: `<pre style="font-family: ui-monospace, monospace; font-size: 14px; line-height: 1.5; white-space: pre-wrap;">${message}</pre>`,
+      html: `<pre style="font-family: ui-monospace, monospace; font-size: 14px; line-height: 1.5; white-space: pre-wrap;">${escapeHtml(message)}</pre>`,
     }, { template: 'email:alert' });
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'Unknown error';
@@ -346,7 +349,7 @@ export async function sendContactChangedEmail(to: string, kind: 'email' | 'phone
     <h2 style="margin: 0 0 14px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
       font-size: 26px; font-weight: 700; color: ${C.textMain};">Your ${what} was changed</h2>
     <p style="margin: 0 0 18px; font-size: 15px; line-height: 1.6; color: ${C.textMuted};">
-      The ${what} on your Ride With The Warriors account was changed to ${newContact}.
+      The ${what} on your Ride With The Warriors account was changed to ${escapeHtml(newContact)}.
       ${kind === 'email' ? 'You will no longer be able to log in with this email address.' : ''}
     </p>
     <p style="margin: 18px 0 0; font-size: 13px; line-height: 1.6; color: ${C.textMuted};">

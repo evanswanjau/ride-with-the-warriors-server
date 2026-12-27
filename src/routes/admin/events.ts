@@ -40,6 +40,7 @@ const editableFields = {
     bikeHirePrice: money.optional(),
     bikeStock: z.number().int().min(0).max(100_000).nullable().optional(),
     riderCap: z.number().int().min(1).max(100_000).nullable().optional(),
+    remindersOn: z.boolean().optional(),
     feedbackOpensAt: optionalDate,
     feedbackClosesAt: optionalDate,
     registrationOpensAt: optionalDate,
@@ -60,6 +61,7 @@ const updateSchema = z.object(editableFields).strict();
 function adminView(event: EventRow, pricingCategories: number, current: boolean) {
     return {
         ...publicEvent(event), current, pricingCategories,
+        remindersOn: event.remindersOn,
         feedbackOpensAt: event.feedbackOpensAt, feedbackClosesAt: event.feedbackClosesAt,
         createdAt: event.createdAt, updatedAt: event.updatedAt,
     };

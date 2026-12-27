@@ -114,6 +114,9 @@ export async function enqueue(input: EnqueueInput): Promise<EnqueueResult> {
     }
 }
 
+/** Whether a message with one of these keys was queued before. */
+export const alreadyQueued = async (dedupeKeys: string[]) => (await prisma.notification.count({ where: { dedupeKey: { in: dedupeKeys } } })) > 0;
+
 /**
  * Sends at once and records the row (status SENT, FAILED or SUPPRESSED). Not retried:
  * use it only where a late message is useless, i.e. login codes. `storedPayload` is what

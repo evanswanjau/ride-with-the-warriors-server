@@ -13,7 +13,7 @@ import { createHash, randomBytes } from 'crypto';
 import { prisma } from '../storage/prisma.js';
 import type { AdminRole } from '../middleware/auth.js';
 import { enqueue, serializeMail } from './outbox.js';
-import { C, EMAIL_FROM, WEBSITE_URL, getEmailTemplate, renderButton } from './emailLayout.js';
+import { C, EMAIL_FROM, WEBSITE_URL, escapeHtml, getEmailTemplate, renderButton } from './emailLayout.js';
 
 export const ADMIN_ROLES: readonly AdminRole[] = ['viewer', 'admin', 'super_admin'];
 export const INVITE_TTL_MS = 48 * 3600_000;
@@ -54,7 +54,7 @@ async function queueInviteEmail(to: string, name: string, role: AdminRole, url: 
     <h2 style="margin: 0 0 14px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
       font-size: 26px; font-weight: 700; color: ${C.textMain};">You're invited to the admin</h2>
     <p style="margin: 0 0 18px; font-size: 15px; line-height: 1.6; color: ${C.textMuted};">
-      Hi ${name}, ${invitedBy} has invited you to the Ride With The Warriors admin as
+      Hi ${escapeHtml(name)}, ${escapeHtml(invitedBy)} has invited you to the Ride With The Warriors admin as
       <strong>${role.replace('_', ' ')}</strong>. Choose your password to start.
     </p>
     ${renderButton(url, 'Set my password')}

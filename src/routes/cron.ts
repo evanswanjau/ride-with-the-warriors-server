@@ -9,7 +9,7 @@ import { cleanupExpiredLogins } from '../services/cleanup.js';
 import { processOutbox, cleanupNotifications } from '../services/outbox.js';
 import { finishPaidItems } from '../services/payments.js';
 import { reconcilePayments } from '../services/reconciliation.js';
-import { runScheduledTasks } from '../services/reminderScheduler.js';
+import { runReminders } from '../services/reminderScheduler.js';
 import { messagingDisabled } from '../utils/messaging.js';
 
 export const cronRouter = Router();
@@ -103,7 +103,7 @@ cronRouter.get('/reminders', requireCronSecret, async (_req, res, next) => {
         if (messagingDisabled()) {
             return res.json({ skipped: 'MESSAGING_DISABLED' });
         }
-        await runScheduledTasks();
+        await runReminders();
         res.json({ ran: true });
     } catch (err) {
         next(err);

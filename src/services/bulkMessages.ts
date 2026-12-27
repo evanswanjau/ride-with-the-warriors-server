@@ -12,12 +12,12 @@ import { prisma } from '../storage/prisma.js';
 import { normalizeEmail, normalizePhone } from '../utils/identity.js';
 import { listOf, type ListQuery } from './adminFilters.js';
 import { sendBulkCustomEmail } from './emailService.js';
-import { yearParam } from './events.js';
+import { currentEvent, yearParam } from './events.js';
 import { registrationWhere } from './registrations/adminList.js';
 import { smsService } from './smsService.js';
 
 export const MODES = ['sms', 'email', 'both'] as const;
-export const GROUPS = ['cyclist', 'raffle', 'donor', 'custom', 'csv'] as const;
+export const GROUPS = ['cyclist', 'raffle', 'donor', 'notify', 'opening', 'custom', 'csv'] as const;
 export type Mode = (typeof MODES)[number];
 export type Group = (typeof GROUPS)[number];
 
@@ -99,6 +99,8 @@ async function chosenPeople(r: BulkRequest): Promise<Person[]> {
             return person(x.id, first, rest.join(' '), x.phone, x.email);
         });
     }
+    if (r.targetEntity === 'notify') return askedToBeTold(year ?? (await currentEvent()).year);
+    if (r.targetEntity === 'opening') return openingPeople(year ?? (await currentEvent()).year);
     if (r.targetEntity === 'csv') {
         const rows = Array.isArray(r.csvRecipients) ? (r.csvRecipients as Record<string, unknown>[]) : [];
         return rows.map((x, i) => person(`csv-${i}`, text(x?.firstName) || 'Friend', text(x?.lastName), text(x?.phone), text(x?.email)));
@@ -108,6 +110,38 @@ async function chosenPeople(r: BulkRequest): Promise<Person[]> {
         ...(r.mode === 'email' ? [] : typedList(r.customPhones).map((phone, i) => ({ ...person(`phone-${i}`, 'Friend', '', phone, null), name: phone }))),
         ...(r.mode === 'sms' ? [] : typedList(r.customEmails).map((email, i) => ({ ...person(`email-${i}`, 'Friend', '', null, email), name: email }))),
     ];
+}
+
+/** People who asked to be told when registration for a year opens. */
+async function askedToBeTold(year: number): Promise<Person[]> {
+    const asked = await prisma.notifyInterest.findMany({ where: { eventYear: year }, orderBy: NEWEST_LAST });
+    return asked.map(x => person(x.id, x.firstName || 'Friend', null, null, x.email));
+}
+
+/**
+ * "Registration has opened": last year's riders and the people who asked, without anyone who has
+ * entered this year already. One invitation per phone and per email, so a parent of three gets one.
+ */
+async function openingPeople(year: number): Promise<Person[]> {
+    const contacts = { id: true, firstName: true, lastName: true, phoneNumber: true, email: true } as const;
+    const active = { not: 'CANCELLED' as const };
+    const [entered, before, asked] = await Promise.all([
+        prisma.registration.findMany({ where: { eventYear: year, status: active }, select: contacts }),
+        prisma.registration.findMany({ where: { eventYear: year - 1, status: active }, orderBy: NEWEST_LAST, select: contacts }),
+        askedToBeTold(year),
+    ]);
+    const here = new Set(entered.flatMap(x => [smsNumber(x.phoneNumber), normalizeEmail(x.email)]).filter(Boolean));
+    const seen = new Set<string | null>();
+    const people: Person[] = [];
+    for (const p of [...before.map(x => person(x.id, x.firstName, x.lastName, x.phoneNumber, x.email)), ...asked]) {
+        const [phone, email] = [smsNumber(p.phone), normalizeEmail(p.email)];
+        if (here.has(phone) || here.has(email)) continue;
+        const fresh = { ...p, phone: phone && !seen.has(phone) ? phone : null, email: email && !seen.has(email) ? email : null };
+        if (!fresh.phone && !fresh.email && (phone || email)) continue;
+        seen.add(phone).add(email);
+        people.push(fresh);
+    }
+    return people;
 }
 
 function person(id: string, first: string | null, last: string | null, phone: string | null, email: string | null, number?: string | null): Person {

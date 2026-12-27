@@ -6,6 +6,8 @@
  *   GET /api/v1/admin/exports/donations.csv?year=2026
  *   GET /api/v1/admin/exports/payments.csv?year=2026
  *   GET /api/v1/admin/exports/feedback.csv?year=2026
+ *   GET /api/v1/admin/exports/notify.csv?year=2026      people who asked to be told when registration opens
+ *   GET /api/v1/admin/exports/enquiries.csv             contact form messages
  *
  * Every year when ?year is missing. Each file takes the same search and filters as its page
  * (services/registrations/adminList.ts, adminRaffle.ts, adminDonations.ts, adminPayments.ts, adminFeedback.ts).
@@ -17,6 +19,7 @@ import { requireAdmin } from '../../middleware/auth.js';
 import { yearParam } from '../../services/events.js';
 import { toCsv, type CsvValue } from '../../utils/csv.js';
 import { donationsForExport } from '../../services/adminDonations.js';
+import { enquiriesForExport } from '../../services/enquiries.js';
 import { feedbackForExport } from '../../services/adminFeedback.js';
 import { paymentsForExport } from '../../services/adminPayments.js';
 import { ticketsForExport } from '../../services/adminRaffle.js';
@@ -97,6 +100,26 @@ adminExportsRouter.get('/feedback.csv', async (req, res, next) => {
         const entries = await feedbackForExport(req.query);
         send(res, 'feedback', yearParam(req.query.year), ['id', 'eventYear', 'role', 'rating', 'firstName', 'lastName', 'wentWell', 'toImprove', 'createdAt'],
             entries.map(e => [e.id, e.eventYear, e.role, e.rating, e.firstName, e.lastName, e.highlights, e.improvements, e.createdAt]));
+    } catch (err) {
+        next(err);
+    }
+});
+
+adminExportsRouter.get('/notify.csv', async (req, res, next) => {
+    try {
+        const year = yearParam(req.query.year);
+        const people = await prisma.notifyInterest.findMany({ where: { eventYear: year }, orderBy: { createdAt: 'desc' } });
+        send(res, 'notify', year, ['email', 'firstName', 'eventYear', 'createdAt'], people.map(p => [p.email, p.firstName, p.eventYear, p.createdAt]));
+    } catch (err) {
+        next(err);
+    }
+});
+
+adminExportsRouter.get('/enquiries.csv', async (req, res, next) => {
+    try {
+        const messages = await enquiriesForExport(req.query);
+        send(res, 'enquiries', undefined, ['id', 'name', 'email', 'phone', 'subject', 'message', 'createdAt', 'doneAt', 'doneBy'],
+            messages.map(m => [m.id, m.name, m.email, m.phone, m.subject, m.message, m.createdAt, m.doneAt, m.doneBy]));
     } catch (err) {
         next(err);
     }

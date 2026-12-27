@@ -4,8 +4,8 @@ import { requireAdmin, requireRole } from '../../middleware/auth.js';
 import { prisma } from '../../storage/prisma.js';
 import { sendConfirmationEmail, verifyEmailConnection, sendEmail } from '../../services/emailService.js';
 import { getTemplatePreview } from '../../services/emailTemplates.js';
-import type { EmailType } from '../../services/emailLayout.js';
-import { triggerReminderCheck } from '../../services/reminderScheduler.js';
+import { mailEvent, type EmailType } from '../../services/emailLayout.js';
+import { runReminders } from '../../services/reminderScheduler.js';
 import { smsService } from '../../services/smsService.js';
 import { GROUPS, MODES, planMessage, sendPlan, type BulkRequest, type Group, type Mode } from '../../services/bulkMessages.js';
 
@@ -15,7 +15,7 @@ export const emailRouter = Router();
 emailRouter.use(requireAdmin);
 
 // Preview email templates (returns HTML)
-emailRouter.get('/preview/:type', (req, res) => {
+emailRouter.get('/preview/:type', async (req, res, next) => {
     const { type } = req.params;
     const validTypes = ['confirmation', 'payment_reminder_periodic', 'reminder_7d', 'reminder_1d', 'reminder_day', 'raffle_payment_reminder_periodic'];
 
@@ -23,9 +23,13 @@ emailRouter.get('/preview/:type', (req, res) => {
         return res.status(400).json({ error: `Invalid type. Valid types: ${validTypes.join(', ')}` });
     }
 
-    const html = getTemplatePreview(type as EmailType);
-    res.setHeader('Content-Type', 'text/html');
-    res.send(html);
+    try {
+        const html = getTemplatePreview(type as EmailType, await mailEvent());
+        res.setHeader('Content-Type', 'text/html');
+        res.send(html);
+    } catch (error) {
+        next(error);
+    }
 });
 
 // Test email connection
@@ -47,7 +51,7 @@ emailRouter.get('/test-connection', async (_req, res) => {
 // Manually trigger reminder check
 emailRouter.post('/trigger-reminders', requireRole('super_admin'), async (_req, res) => {
     try {
-        await triggerReminderCheck();
+        await runReminders();
         res.json({ ok: true, message: 'Reminder check triggered' });
     } catch (error) {
         res.status(500).json({
@@ -95,6 +99,7 @@ emailRouter.post('/send-confirmation/:registrationId', async (req, res) => {
 
         const sent = await sendConfirmationEmail({
             id: registration.id,
+            eventYear: registration.eventYear,
             bibNumber: registration.bibNumber,
             firstName: registration.firstName,
             lastName: registration.lastName,
@@ -170,6 +175,7 @@ emailRouter.post('/resend/:registrationId', async (req, res) => {
 
         const sent = await sendEmail(registrationId, 'confirmation', {
             id: registration.id,
+            eventYear: registration.eventYear,
             bibNumber: registration.bibNumber,
             firstName: registration.firstName,
             lastName: registration.lastName,

@@ -28,6 +28,7 @@ import { notifyRouter, adminNotifyRouter } from './routes/notify.js';
 import { feedbackRouter } from './routes/feedback.js';
 import { adminFeedbackRouter } from './routes/admin/feedback.js';
 import { bikeHiresRouter } from './routes/admin/bike-hires.js';
+import { adminEnquiriesRouter } from './routes/admin/enquiries.js';
 import { adminBibsRouter } from './routes/admin/bibs.js';
 import { adminNotificationsRouter } from './routes/admin/notifications.js';
 import { authRouter as userAuthRouter } from './routes/auth.js';
@@ -109,6 +110,7 @@ app.use('/api/v1/admin/bibs', adminBibsRouter);
 app.use('/api/v1/admin/notifications', adminNotificationsRouter);
 app.use('/api/v1/admin/notify', adminNotifyRouter);
 app.use('/api/v1/admin/feedback', adminFeedbackRouter);
+app.use('/api/v1/admin/enquiries', adminEnquiriesRouter);
 app.use('/api/v1/admin/events', adminEventsRouter);
 app.use('/api/v1/admin/exports', adminExportsRouter);
 

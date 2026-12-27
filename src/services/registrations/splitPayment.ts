@@ -73,10 +73,15 @@ async function ownedSplitEntry(accountId: string, entryId: string) {
 
 type SentLink = { riderId: string; firstName: string; amount: number; link: string; sentTo: ('SMS' | 'EMAIL')[] };
 
-async function sendRiderLink(entry: RegistrationGroup, rider: Registration, eventName: string, send: boolean): Promise<SentLink> {
+/** A new pay link for a rider's share; the one before stops working. */
+export async function makeShareLink(riderId: string): Promise<string> {
     const { token, hash } = newToken(PAY_TOKEN_BYTES);
-    const updated = await prisma.registration.update({ where: { id: rider.id }, data: { payLinkHash: hash, payLinkSentAt: new Date() } });
-    const link = payLink(token);
+    await prisma.registration.update({ where: { id: riderId }, data: { payLinkHash: hash, payLinkSentAt: new Date() } });
+    return payLink(token);
+}
+
+async function sendRiderLink(entry: RegistrationGroup, rider: Registration, eventName: string, send: boolean): Promise<SentLink> {
+    const link = await makeShareLink(rider.id);
     const amount = rider.amountKes ?? 0;
     const team = entry.teamName ? `team ${entry.teamName}` : 'your team';
     const sentTo = send ? await queueLinkMessage({
@@ -87,7 +92,7 @@ async function sendRiderLink(entry: RegistrationGroup, rider: Registration, even
         body: `Hi ${rider.firstName}, your captain entered ${team} for ${eventName}. Each rider pays their own share: pay KES ${amount} by M-Pesa from this link. Your bib number is given once your share is paid.`,
         button: 'Pay my share',
         template: 'team-share',
-        dedupeKey: `team-share:${rider.id}:${updated.payLinkSentAt!.getTime()}`,
+        dedupeKey: `team-share:${rider.id}:${hashToken(link).slice(0, 16)}`,
     }) : [];
     return { riderId: rider.id, firstName: rider.firstName, amount, link, sentTo };
 }

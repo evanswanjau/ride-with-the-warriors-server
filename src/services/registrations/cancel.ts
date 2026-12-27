@@ -10,6 +10,7 @@ import { eventForYear } from '../events.js';
 import { IN_FLIGHT_MS } from '../payments.js';
 import { syncRiderModel } from '../backfills/riderModel.js';
 import { RegistrationActionError } from './actionError.js';
+import { tellCancelled } from './cancelMessage.js';
 import { takeOffDraft } from './draftRiders.js';
 import { withDraftById } from './drafts.js';
 import { getRider, PAID_STATUSES } from './entries.js';
@@ -71,6 +72,7 @@ async function riderAndEntry(id: string) {
 export async function cancelEntry(id: string, by: string) {
     const { entry } = await riderAndEntry(id);
     const riders = await prisma.$transaction(tx => cancelRows(tx, entry.id, by));
+    await tellCancelled(riders);
     return { cancelled: riders.length, entryId: entry.id, riders };
 }
 
@@ -85,7 +87,9 @@ export async function cancelRider(id: string, by: string) {
     if (entry.status === 'UNPAID' && !entry.splitStartedAt) {
         throw new RegistrationActionError(409, 'CANCEL_ENTRY', 'This entry has one price for everyone. Cancel the whole entry instead.');
     }
-    return { entryId: entry.id, riders: await prisma.$transaction(tx => cancelRows(tx, entry.id, by, [id])), removed: false };
+    const riders = await prisma.$transaction(tx => cancelRows(tx, entry.id, by, [id]));
+    await tellCancelled(riders);
+    return { entryId: entry.id, riders, removed: false };
 }
 
 /**
