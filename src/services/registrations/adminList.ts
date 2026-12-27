@@ -7,12 +7,12 @@
  */
 import type { Prisma, RegistrationStatus } from '../../generated/client/index.js';
 import { prisma } from '../../storage/prisma.js';
-import { normalizePhone } from '../../utils/identity.js';
 import { AGE_BANDS } from '../dashboardStats.js';
 import { yearParam } from '../events.js';
+import { createdWhere, DAY_MS, known, listOf, phoneStarts, searchTerms, type ListQuery } from '../adminFilters.js';
 
 type Where = Prisma.RegistrationWhereInput;
-export type ListQuery = Record<string, unknown>;
+export type { ListQuery };
 
 const STATUSES: RegistrationStatus[] = ['UNPAID', 'PAID', 'CONFIRMED', 'COMPLEMENTARY', 'CANCELLED'];
 /** How a rider has their place: paid, free, or confirmed by hand. */
@@ -20,37 +20,14 @@ const PLACES: RegistrationStatus[] = ['PAID', 'COMPLEMENTARY', 'CONFIRMED'];
 /** Riders whose amount was received; free entries carry none. */
 const MONEY_IN: RegistrationStatus[] = ['PAID', 'CONFIRMED'];
 const LATE_DAYS = 7;
-const DAY_MS = 86_400_000;
 const NOBODY: Where = { id: { in: [] } };
 
 /* ── Search ─────────────────────────────────────────────────────────── */
-
-const PHONE_CHARS = /^[\d\s+().-]+$/;
-const digitsOf = (s: string) => s.replace('(0)', '').replace(/\D/g, '');
-
-/** A phone, or the beginning of one, without its 0 or 254; null when it is not one. */
-function localPhone(term: string): string | null {
-    if (!PHONE_CHARS.test(term)) return null;
-    const digits = digitsOf(term);
-    const whole = normalizePhone(digits);
-    if (whole) return whole.slice(3);
-    return digits.match(/^(?:0|254)([17]\d{2,8})$/)?.[1] ?? null;
-}
-
-/** The words to look for. A phone typed with spaces counts as one word. */
-function searchTerms(search: string): string[] {
-    const text = search.trim();
-    if (/^(\+|0|254)/.test(text) && PHONE_CHARS.test(text)) return [digitsOf(text)];
-    // "Kiptoo 0700 010 486": join the numbers only when together they are a phone.
-    const joined = text.replace(/\+?\d[\d\s().-]*\d/g, run => (normalizePhone(digitsOf(run)) ? digitsOf(run) : run));
-    return joined.split(/\s+/).filter(Boolean);
-}
 
 /** Every word has to match something, so a full name ("Kiptoo Owino") finds the rider in any order. */
 function searchWhere(search: string): Where[] {
     return searchTerms(search).map((term): Where => {
         const has = { contains: term, mode: 'insensitive' as const };
-        const local = localPhone(term);
         return {
             OR: [
                 // References are random letters and digits, so a short number would match strangers.
@@ -63,23 +40,13 @@ function searchWhere(search: string): Where[] {
                 { idNumber: { startsWith: term, mode: 'insensitive' } },
                 { registrationGroup: { teamName: has } },
                 { guardianName: has },
-                // Stored as 2547…; a few old rows may hold 07… or +2547….
-                ...(local ? ['254', '0', '+254'].map(p => ({ phoneNumber: { startsWith: `${p}${local}` } })) : []),
+                ...phoneStarts(term).map(start => ({ phoneNumber: { startsWith: start } })),
             ],
         };
     });
 }
 
 /* ── Filters ────────────────────────────────────────────────────────── */
-
-const listOf = (v: unknown): string[] => (v === undefined || v === null ? [] : String(v).split(',').map(s => s.trim()).filter(Boolean));
-const known = <T extends string>(values: string[], all: readonly T[]) => values.filter((v): v is T => (all as readonly string[]).includes(v));
-
-/** The start of a Kenyan day (UTC+3), or the given moment when a full date and time is sent. */
-function startOfDay(v: string): Date | null {
-    const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(v) ? `${v}T00:00:00+03:00` : v);
-    return Number.isNaN(d.getTime()) ? null : d;
-}
 
 function yearsBefore(now: Date, years: number): Date {
     const d = new Date(Date.UTC(now.getUTCFullYear() - years, now.getUTCMonth(), now.getUTCDate()));
@@ -122,10 +89,7 @@ function listWhere(q: ListQuery, now: Date, without?: Ticked | 'status'): Where 
     if (year) and.push({ eventYear: year });
     if (q.search) and.push(...searchWhere(String(q.search)));
 
-    const from = q.dateFrom ? startOfDay(String(q.dateFrom)) : null;
-    const to = q.dateTo ? startOfDay(String(q.dateTo)) : null;
-    if (from) and.push({ createdAt: { gte: from } });
-    if (to) and.push({ createdAt: { lt: new Date(to.getTime() + DAY_MS) } });
+    and.push(...createdWhere(q));
 
     for (const key of Object.keys(TICKED) as Ticked[]) {
         const values = listOf(q[key]);

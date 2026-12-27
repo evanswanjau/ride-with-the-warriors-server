@@ -4,15 +4,20 @@
  *   GET /api/v1/admin/exports/registrations.csv?year=2026
  *   GET /api/v1/admin/exports/raffle.csv?year=2026
  *   GET /api/v1/admin/exports/donations.csv?year=2026
+ *   GET /api/v1/admin/exports/payments.csv?year=2026
  *
- * Every year when ?year is missing. The registrations file takes the same search and filters as
- * the Registrations page (services/registrations/adminList.ts). Any admin role (viewer included) may export.
+ * Every year when ?year is missing. Each file takes the same search and filters as its page
+ * (services/registrations/adminList.ts, adminRaffle.ts, adminDonations.ts, adminPayments.ts).
+ * Any admin role (viewer included) may export.
  */
 import { Router, type Response } from 'express';
 import { prisma } from '../../storage/prisma.js';
 import { requireAdmin } from '../../middleware/auth.js';
 import { yearParam } from '../../services/events.js';
 import { toCsv, type CsvValue } from '../../utils/csv.js';
+import { donationsForExport } from '../../services/adminDonations.js';
+import { paymentsForExport } from '../../services/adminPayments.js';
+import { ticketsForExport } from '../../services/adminRaffle.js';
 import { registrationOrder, registrationWhere } from '../../services/registrations/adminList.js';
 import { entryCodeOf } from '../../services/registrations/entries.js';
 
@@ -56,7 +61,7 @@ adminExportsRouter.get('/registrations.csv', async (req, res, next) => {
 adminExportsRouter.get('/raffle.csv', async (req, res, next) => {
     try {
         const year = yearParam(req.query.year);
-        const tickets = await prisma.raffleTicket.findMany({ where: year ? { eventYear: year } : {}, orderBy: [{ eventYear: 'desc' }, { createdAt: 'asc' }] });
+        const tickets = await ticketsForExport(req.query);
         send(res, 'raffle', year, ['id', 'eventYear', 'ticketNumber', 'status', 'firstName', 'lastName', 'email', 'phone', 'referralCode', 'mpesaCode', 'createdAt'],
             tickets.map(t => [t.id, t.eventYear, t.ticketNumber, t.status, t.firstName, t.lastName, t.email, t.phoneNumber, t.referralCode, t.mpesaCode, t.createdAt]));
     } catch (err) {
@@ -67,9 +72,19 @@ adminExportsRouter.get('/raffle.csv', async (req, res, next) => {
 adminExportsRouter.get('/donations.csv', async (req, res, next) => {
     try {
         const year = yearParam(req.query.year);
-        const donations = await prisma.donation.findMany({ where: year ? { eventYear: year } : {}, orderBy: [{ eventYear: 'desc' }, { createdAt: 'asc' }] });
+        const donations = await donationsForExport(req.query);
         send(res, 'donations', year, ['id', 'eventYear', 'amount', 'status', 'name', 'email', 'phone', 'mpesaCode', 'createdAt'],
             donations.map(d => [d.id, d.eventYear, d.amount, d.status, d.name, d.email, d.phone, d.mpesaCode, d.createdAt]));
+    } catch (err) {
+        next(err);
+    }
+});
+
+adminExportsRouter.get('/payments.csv', async (req, res, next) => {
+    try {
+        const payments = await paymentsForExport(req.query);
+        send(res, 'payments', yearParam(req.query.year), ['id', 'mpesaCode', 'payer', 'team', 'phone', 'paidFor', 'bib', 'tickets', 'amount', 'status', 'reason', 'registrationId', 'createdAt'],
+            payments.map(p => [p.id, p.mpesaReceiptNumber ?? p.mismatch?.receipt, p.payer?.name, p.teamName, p.phone, p.paidFor, p.bibNumber, p.ticketNumbers.join(' '), p.amountKes ?? p.amount, p.status, p.reason, p.registrationId, p.createdAt]));
     } catch (err) {
         next(err);
     }

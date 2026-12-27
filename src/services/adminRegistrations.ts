@@ -9,6 +9,7 @@
  */
 import type { Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
+import { paidFor } from './adminPayments.js';
 import { PAID_STATUSES, entryRiders, getRider } from './registrations/entries.js';
 import { dobDateOf } from './registrations/riderRows.js';
 import { syncRiderModel, syncRiderModelForEntries } from './backfills/riderModel.js';
@@ -131,7 +132,10 @@ export async function riderWithEntry(id: string) {
         prisma.payment.findMany({
             where: entryId ? { registrationGroupId: entryId } : { registrationId: id },
             orderBy: { createdAt: 'desc' },
-            select: { id: true, state: true, amountKes: true, mpesaReceiptNumber: true, createdAt: true },
+            select: {
+                id: true, state: true, amountKes: true, mpesaReceiptNumber: true, createdAt: true, riderShare: true,
+                purpose: true, bikeHireId: true, donationId: true, raffleTicketIds: true, registrationId: true, registrationGroupId: true,
+            },
         }),
         prisma.riderCheckIn.findFirst({ where: { registrationId: id }, select: { bibGivenAt: true, tshirtGivenAt: true, bikeGivenAt: true } }),
     ]);
@@ -145,8 +149,14 @@ export async function riderWithEntry(id: string) {
             paidKes: Math.max(sum(received), sum(riders.filter(r => r.status === 'PAID' || r.status === 'CONFIRMED'))),
             riders: riders.map(r => ({ id: r.id, firstName: r.firstName, lastName: r.lastName, status: r.status, isCaptain: r.isCaptain, category: r.category })),
         },
-        // The payment that settled the entry; without one, the latest try.
-        payment: received[0] ?? payments[0] ?? null,
+        // Every payment and try of the entry, newest first. `riderId`: who it is for, when it is not the whole entry.
+        payments: payments.map(p => {
+            const what = paidFor(p);
+            return {
+                id: p.id, state: p.state, amountKes: p.amountKes, mpesaReceiptNumber: p.mpesaReceiptNumber, createdAt: p.createdAt,
+                paidFor: what, riderId: p.riderShare || what === 'bike' ? p.registrationId : null,
+            };
+        }),
         bikeHire: bikeHire ? { id: bikeHire.id, status: bikeHire.status } : null,
         checkIn,
     };

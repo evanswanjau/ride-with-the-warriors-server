@@ -1,98 +1,22 @@
 import { Router } from 'express';
-import type { PaymentState, Prisma } from '../../generated/client/index.js';
+import type { PaymentState } from '../../generated/client/index.js';
 import { prisma } from '../../storage/prisma.js';
 import { requireAdmin, type AuthenticatedRequest } from '../../middleware/auth.js';
 import { reconcilePayments, unresolvedExpired } from '../../services/reconciliation.js';
 import { resolveFlaggedPayment } from '../../services/payments.js';
 import { yearParam } from '../../services/events.js';
-import { paymentProblems } from '../../services/paymentProblems.js';
-
-const STATES: PaymentState[] = ['PENDING', 'PAID', 'FAILED', 'EXPIRED', 'FLAGGED'];
-
-/** Payments for items of one event year: its entries, donations, bike hires and raffle tickets. */
-function yearWhere(year: number | undefined): Prisma.PaymentWhereInput {
-    if (!year) return {};
-    return {
-        OR: [
-            { registrationGroup: { eventYear: year } },
-            { donation: { eventYear: year } },
-            { bikeHire: { eventYear: year } },
-            { raffleTickets: { some: { raffleTicket: { eventYear: year } } } },
-        ],
-    };
-}
+import { pageOf } from '../../services/adminFilters.js';
+import { paymentList, paymentYearWhere } from '../../services/adminPayments.js';
 
 export const adminPaymentsRouter = Router();
 
-// List all payment records with optional filters
+// Payments, newest first, with the numbers for the page's tabs and filters. Takes year, status,
+// problem, purpose, search, dateFrom, dateTo (services/adminPayments.ts), page and limit.
 adminPaymentsRouter.get('/', requireAdmin, async (req, res) => {
     try {
-        const page = Number(req.query.page) || 1;
-        const limit = Number(req.query.limit) || 50;
-        const skip = (page - 1) * limit;
-
-        const { status, registrationId, search, dateFrom, dateTo } = req.query;
-
-        // ?year=2026 limits the list to one event; every year by default.
-        const where: Prisma.PaymentWhereInput = { AND: [yearWhere(yearParam(req.query.year))] };
-        if (status) {
-            const state = String(status).toUpperCase() as PaymentState;
-            // An unknown status matches nothing, as the text column did.
-            where.state = STATES.includes(state) ? state : { in: [] };
-        }
-        // ?problem=all | FAILED | EXPIRED | FLAGGED: only what still needs attention, as the Overview counts it.
-        const wanted = req.query.problem ? String(req.query.problem).toUpperCase() : null;
-        const problems = wanted ? (await paymentProblems(yearParam(req.query.year))).filter(p => wanted === 'ALL' || p.kind === wanted) : [];
-        const problemById = new Map(problems.map(p => [p.id, p]));
-        if (wanted) where.id = { in: [...problemById.keys()] };
-        if (registrationId) where.registrationId = String(registrationId);
-        if (search) {
-            const s = String(search).trim();
-            where.OR = [
-                { mpesaReceiptNumber: { contains: s, mode: 'insensitive' } },
-                { phone: { contains: s } },
-            ];
-        }
-        if (dateFrom || dateTo) {
-            where.createdAt = {};
-            if (dateFrom) where.createdAt.gte = new Date(String(dateFrom));
-            if (dateTo) {
-                const d = new Date(String(dateTo));
-                d.setHours(23, 59, 59, 999);
-                where.createdAt.lte = d;
-            }
-        }
-
-        const [payments, total] = await Promise.all([
-            prisma.payment.findMany({
-                where,
-                skip,
-                take: limit,
-                orderBy: { createdAt: 'desc' },
-                include: { raffleTickets: { select: { raffleTicket: { select: { ticketNumber: true } } } } },
-            }),
-            prisma.payment.count({ where }),
-        ]);
-
-        // Show the numbers people know (bib / ticket number) next to each payment.
-        const regIds = [...new Set(payments.map(p => p.registrationId).filter((id): id is string => !!id))];
-        const regs = regIds.length ? await prisma.registration.findMany({ where: { id: { in: regIds } }, select: { id: true, bibNumber: true } }) : [];
-        const bibById = new Map(regs.map(r => [r.id, r.bibNumber]));
-
-        res.json({
-            payments: payments.map(({ raffleTickets, ...p }) => ({
-                ...p,
-                bibNumber: p.registrationId ? bibById.get(p.registrationId) ?? null : null,
-                ticketNumbers: raffleTickets.map(j => j.raffleTicket.ticketNumber).filter(Boolean),
-                ...(wanted ? { problem: { name: problemById.get(p.id)?.name ?? null, reason: problemById.get(p.id)?.reason ?? null } } : {}),
-            })),
-            pagination: {
-                total,
-                pages: Math.ceil(total / limit),
-                page,
-                limit,
-            },
-        });
+        const { skip, limit, answer } = pageOf(req.query, 50);
+        const list = await paymentList(req.query, skip, limit);
+        res.json({ ...list, pagination: answer(list.totals.count) });
     } catch (error) {
         console.error('[Admin Payments] Fetch error:', error);
         res.status(500).json({ error: { code: 'INTERNAL', message: 'Failed to fetch payments' } });
@@ -103,7 +27,7 @@ adminPaymentsRouter.get('/', requireAdmin, async (req, res) => {
 // ?year=2026 for one event's payments; every year by default.
 adminPaymentsRouter.get('/stats/summary', requireAdmin, async (req, res) => {
     try {
-        const inYear = yearWhere(yearParam(req.query.year));
+        const inYear = paymentYearWhere(yearParam(req.query.year));
         const [byState, revenueResult] = await Promise.all([
             prisma.payment.groupBy({ by: ['state'], where: inYear, _count: true }),
             prisma.payment.aggregate({ where: { AND: [inYear, { state: 'PAID' }] }, _sum: { amountKes: true } }),
