@@ -1,26 +1,20 @@
 /**
- * GET /api/v1/admin/feedback?year=2027: event feedback, newest first, with the average rating.
- * Every year when ?year is missing. (Moved here from routes/feedback.ts, which keeps the public form.)
+ * GET /api/v1/admin/feedback?year=2027: event feedback, newest first, with the average and how many
+ * gave each rating. Takes role, rating, search, dateFrom, dateTo (services/adminFeedback.ts), page
+ * and limit. Every year when ?year is missing. (The public form is in routes/feedback.ts.)
  */
 import { Router } from 'express';
-import { prisma } from '../../storage/prisma.js';
 import { requireAdmin } from '../../middleware/auth.js';
-import { yearParam } from '../../services/events.js';
+import { feedbackList } from '../../services/adminFeedback.js';
+import { pageOf } from '../../services/adminFilters.js';
 
 export const adminFeedbackRouter = Router();
 
 adminFeedbackRouter.get('/', requireAdmin, async (req, res, next) => {
     try {
-        const year = yearParam(req.query.year);
-        const entries = await prisma.eventFeedback.findMany({
-            where: year ? { eventYear: year } : {},
-            orderBy: { createdAt: 'desc' },
-        });
-        const total = entries.length;
-        const averageRating = total
-            ? Math.round((entries.reduce((sum, e) => sum + e.rating, 0) / total) * 10) / 10
-            : 0;
-        res.json({ total, averageRating, entries });
+        const { skip, limit, answer } = pageOf(req.query, 25);
+        const { count, ...list } = await feedbackList(req.query, skip, limit);
+        res.json({ ...list, pagination: answer(count) });
     } catch (error) {
         next(error);
     }

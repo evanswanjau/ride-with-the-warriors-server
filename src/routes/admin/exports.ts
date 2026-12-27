@@ -5,9 +5,10 @@
  *   GET /api/v1/admin/exports/raffle.csv?year=2026
  *   GET /api/v1/admin/exports/donations.csv?year=2026
  *   GET /api/v1/admin/exports/payments.csv?year=2026
+ *   GET /api/v1/admin/exports/feedback.csv?year=2026
  *
  * Every year when ?year is missing. Each file takes the same search and filters as its page
- * (services/registrations/adminList.ts, adminRaffle.ts, adminDonations.ts, adminPayments.ts).
+ * (services/registrations/adminList.ts, adminRaffle.ts, adminDonations.ts, adminPayments.ts, adminFeedback.ts).
  * Any admin role (viewer included) may export.
  */
 import { Router, type Response } from 'express';
@@ -16,6 +17,7 @@ import { requireAdmin } from '../../middleware/auth.js';
 import { yearParam } from '../../services/events.js';
 import { toCsv, type CsvValue } from '../../utils/csv.js';
 import { donationsForExport } from '../../services/adminDonations.js';
+import { feedbackForExport } from '../../services/adminFeedback.js';
 import { paymentsForExport } from '../../services/adminPayments.js';
 import { ticketsForExport } from '../../services/adminRaffle.js';
 import { registrationOrder, registrationWhere } from '../../services/registrations/adminList.js';
@@ -85,6 +87,16 @@ adminExportsRouter.get('/payments.csv', async (req, res, next) => {
         const payments = await paymentsForExport(req.query);
         send(res, 'payments', yearParam(req.query.year), ['id', 'mpesaCode', 'payer', 'team', 'phone', 'paidFor', 'bib', 'tickets', 'amount', 'status', 'reason', 'registrationId', 'createdAt'],
             payments.map(p => [p.id, p.mpesaReceiptNumber ?? p.mismatch?.receipt, p.payer?.name, p.teamName, p.phone, p.paidFor, p.bibNumber, p.ticketNumbers.join(' '), p.amountKes ?? p.amount, p.status, p.reason, p.registrationId, p.createdAt]));
+    } catch (err) {
+        next(err);
+    }
+});
+
+adminExportsRouter.get('/feedback.csv', async (req, res, next) => {
+    try {
+        const entries = await feedbackForExport(req.query);
+        send(res, 'feedback', yearParam(req.query.year), ['id', 'eventYear', 'role', 'rating', 'firstName', 'lastName', 'wentWell', 'toImprove', 'createdAt'],
+            entries.map(e => [e.id, e.eventYear, e.role, e.rating, e.firstName, e.lastName, e.highlights, e.improvements, e.createdAt]));
     } catch (err) {
         next(err);
     }
