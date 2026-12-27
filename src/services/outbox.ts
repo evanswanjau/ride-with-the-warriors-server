@@ -138,8 +138,15 @@ export async function enqueue(input: EnqueueInput): Promise<EnqueueResult> {
     }
 }
 
-/** Whether a message with one of these keys was queued before. */
-export const alreadyQueued = async (dedupeKeys: string[]) => (await prisma.notification.count({ where: { dedupeKey: { in: dedupeKeys } } })) > 0;
+/** Which of these keys were queued before. */
+export async function queuedKeys(dedupeKeys: string[]): Promise<Set<string>> {
+    const found = new Set<string>();
+    for (let i = 0; i < dedupeKeys.length; i += 5000) {
+        const rows = await prisma.notification.findMany({ where: { dedupeKey: { in: dedupeKeys.slice(i, i + 5000) } }, select: { dedupeKey: true } });
+        for (const r of rows) found.add(r.dedupeKey);
+    }
+    return found;
+}
 
 /**
  * Sends at once and records the row (status SENT, FAILED or SUPPRESSED). Not retried:

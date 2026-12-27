@@ -11,11 +11,12 @@
  */
 import { prisma } from '../storage/prisma.js';
 import { normalizeEmail, normalizePhone } from '../utils/identity.js';
+import { together } from '../utils/together.js';
 import { websiteUrl } from '../utils/siteUrl.js';
 import { bibText, mailEvent, startTimes, type EmailType, type MailEvent } from './emailLayout.js';
 import { sendEmail, sendRaffleEmail } from './emailService.js';
 import { currentEvent, raffleOpen, type EventRow } from './events.js';
-import { alreadyQueued } from './outbox.js';
+import { queuedKeys } from './outbox.js';
 import { amountDue } from './registrations/amounts.js';
 import { missingForPayment } from './registrations/entryPayment.js';
 import { makePayLink } from './registrations/payLater.js';
@@ -51,7 +52,7 @@ type Due = { payer: Payer; amount: number; circuitId: string; what: string; key:
 /** One SMS and one email asking for one payment. The link is only renewed when something is sent. */
 async function askToPay({ payer, amount, circuitId, what, key, link }: Due, mail: MailEvent) {
     if (!payer.phone && !payer.email) return;
-    if (await alreadyQueued([`sms:${key}`, `email:${key}`])) return;
+    if ((await queuedKeys([`sms:${key}`, `email:${key}`])).size) return;
     const payUrl = await link();
     if (payer.phone) {
         await smsService.sendSMS([payer.phone], `Hi ${payer.firstName}, ${what} for ${mail.name} is waiting for payment of ${kes(amount)}. Pay here: ${payUrl}`, { template: 'sms:payment-reminder', dedupeKey: `sms:${key}` });
@@ -141,21 +142,23 @@ async function remindRiders(event: EventRow, mail: MailEvent, daysLeft: number) 
             registrationGroup: { select: { circuitId: true, teamName: true, account: { select: { phone: true, email: true } } } },
         },
     });
-    for (const { registrationGroup: entry, ...r } of riders) {
+    const keyOf = (channel: 'sms' | 'email', riderId: string) => `${channel}:${type}:${riderId}:${day}`;
+    const done = await queuedKeys(riders.flatMap(r => [keyOf('sms', r.id), keyOf('email', r.id)]));
+    await together(riders, async ({ registrationGroup: entry, ...r }) => {
         // A rider with no phone or email of their own: whoever entered them.
         const own = r.phoneNumber || r.email;
         const phone = own ? r.phoneNumber : entry?.account?.phone;
         const email = own ? r.email : entry?.account?.email;
         const circuitId = entry?.circuitId ?? r.circuitId;
-        if (phone) {
+        if (phone && !done.has(keyOf('sms', r.id))) {
             const times = startTimes(mail, circuitId);
             const start = !times ? '' : circuitId === 'family' ? ` Starts from ${times.flagOff}.` : ` Call to riders ${times.callToRiders}, flag off ${times.flagOff}.`;
-            await smsService.sendSMS([phone], `Hi ${r.firstName}, ${mail.name} ${when}! ${r.bibNumber ? `Your bib is ${r.bibNumber}.` : `Bib: ${bibText().toLowerCase()}.`}${start} ${close}`, { template: `sms:${type}`, dedupeKey: `sms:${type}:${r.id}:${day}`, expiresAt });
+            await smsService.sendSMS([phone], `Hi ${r.firstName}, ${mail.name} ${when}! ${r.bibNumber ? `Your bib is ${r.bibNumber}.` : `Bib: ${bibText().toLowerCase()}.`}${start} ${close}`, { template: `sms:${type}`, dedupeKey: keyOf('sms', r.id), expiresAt });
         }
-        if (email) {
-            await sendEmail(r.id, type, { ...r, email, circuitId, totalAmount: r.amountKes ?? 0, category: r.category || undefined, teamName: entry?.teamName || undefined }, { event: mail, dedupeKey: `email:${type}:${r.id}:${day}`, expiresAt });
+        if (email && !done.has(keyOf('email', r.id))) {
+            await sendEmail(r.id, type, { ...r, email, circuitId, totalAmount: r.amountKes ?? 0, category: r.category || undefined, teamName: entry?.teamName || undefined }, { event: mail, dedupeKey: keyOf('email', r.id), expiresAt });
         }
-    }
+    });
 }
 
 /** Everything due now; with `only: 'ride-day'` just the message for the morning of the ride. */

@@ -175,7 +175,7 @@ describe.skipIf(!hasDb)('Admin registrations list', () => {
 
     it('exports what the filters show, with the military details', async () => {
         const csv = async (query: Extra) => {
-            const res = await request.get('/api/v1/admin/exports/registrations.csv').query({ year: 2026, ...query }).set(viewer);
+            const res = await request.get('/api/v1/admin/exports/registrations.csv').query({ year: 2026, ...query }).set(admin);
             expect(res.status).toBe(200);
             return res.text.replace(/^\uFEFF/, '').trim().split('\r\n');
         };

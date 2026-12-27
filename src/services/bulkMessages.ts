@@ -6,6 +6,7 @@
  * One address gets one text once. When a phone or an email repeats (a parent and three children),
  * it gets several messages only if the texts differ, because they use each rider's name or bib.
  */
+import { together } from '../utils/together.js';
 import { createHash } from 'crypto';
 import type { Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
@@ -227,11 +228,11 @@ export type MessagePlan = Awaited<ReturnType<typeof planMessage>>;
 export async function sendPlan({ sms, emails }: MessagePlan, sendId: string) {
     const keyOf = (channel: string, parts: string[]) => `bulk:${sendId}:${channel}:${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32)}`;
     const smsStats = { success: 0, failed: 0 };
-    for (const m of sms) {
+    await together(sms, async (m) => {
         const result = await smsService.sendSMS([m.to], m.text, { template: 'sms:bulk', dedupeKey: keyOf('sms', [m.to, m.text]) });
         smsStats.success += result.successCount;
         smsStats.failed += result.failedCount;
-    }
+    });
     const mail = await sendBulkCustomEmail(emails.map(m => ({ email: m.to, subject: m.subject, message: m.text, dedupeKey: keyOf('email', [m.to, m.subject, m.text]) })));
     return { smsStats, emailStats: { success: mail.successCount, failed: mail.failedCount } };
 }

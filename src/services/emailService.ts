@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import { together } from '../utils/together.js';
 import type Mail from 'nodemailer/lib/mailer/index.js';
 import type { Prisma } from '../generated/client/index.js';
 import { messagingDisabled, logSuppressed, applyEmailAllowlist } from '../utils/messaging.js';
@@ -394,7 +395,7 @@ export async function sendBulkCustomEmail(
   let failedCount = 0;
   const errors: { email: string; error: string }[] = [];
 
-  for (const recipient of recipients) {
+  await together(recipients, async (recipient) => {
     const htmlBody = formatBulkEmailBody(recipient.message);
     const htmlContent = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333; line-height: 1.6;">
@@ -415,7 +416,7 @@ export async function sendBulkCustomEmail(
       failedCount++;
       errors.push({ email: recipient.email, error: error instanceof Error ? error.message : String(error) });
     }
-  }
+  });
 
   return { successCount, failedCount, errors };
 }
