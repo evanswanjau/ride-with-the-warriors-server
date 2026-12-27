@@ -2,86 +2,22 @@ import { Router } from 'express';
 import type { Prisma } from '../../generated/client/index.js';
 import { requireAdmin } from '../../middleware/auth.js';
 import { prisma } from '../../storage/prisma.js';
-import { yearParam } from '../../services/events.js';
+import { pageOf } from '../../services/adminFilters.js';
+import { referralList, referralsForExport } from '../../services/adminReferrals.js';
+import { toCsv } from '../../utils/csv.js';
 
 export const adminReferralsRouter = Router();
 
 // Every route in this router is admin-only.
 adminReferralsRouter.use(requireAdmin);
 
-// ─── GET / — List all referrals with ticket counts ───────────────────────────
+// ─── GET / — Referral codes with their clicks and tickets ─────────────────────
+// status=active|inactive, search, sort, dir and year (services/adminReferrals.ts), page and limit.
 adminReferralsRouter.get('/', async (req, res) => {
   try {
-    const { search, status } = req.query;
-    const page = Math.max(1, parseInt(req.query.page as string) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
-
-    const where: Prisma.ReferralWhereInput = {};
-    if (status === 'active') where.isActive = true;
-    else if (status === 'inactive') where.isActive = false;
-    if (search) {
-      where.OR = [
-        { code: { contains: (search as string).toUpperCase(), mode: 'insensitive' } },
-        { influencerName: { contains: search as string, mode: 'insensitive' } },
-        { influencerEmail: { contains: search as string, mode: 'insensitive' } },
-        { influencerPhone: { contains: search as string, mode: 'insensitive' } },
-      ];
-    }
-
-    const [referrals, total] = await Promise.all([
-      prisma.referral.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-      prisma.referral.count({ where }),
-    ]);
-
-    // Ticket counts for each referral code; ?year=2027 counts that event's tickets only.
-    const year = yearParam(req.query.year);
-    const ofYear = year ? { eventYear: year } : {};
-    const codes = referrals.map((r) => r.code);
-    const ticketCounts = await prisma.raffleTicket.groupBy({
-      by: ['referralCode'],
-      where: { referralCode: { in: codes }, ...ofYear },
-      _count: { id: true },
-    });
-    const paidTicketCounts = await prisma.raffleTicket.groupBy({
-      by: ['referralCode'],
-      where: { referralCode: { in: codes }, status: 'PAID', ...ofYear },
-      _count: { id: true },
-    });
-
-    const countMap: Record<string, number> = {};
-    const paidCountMap: Record<string, number> = {};
-    for (const g of ticketCounts) countMap[g.referralCode as string] = g._count.id;
-    for (const g of paidTicketCounts) paidCountMap[g.referralCode as string] = g._count.id;
-
-    const enriched = referrals.map((r) => ({
-      ...r,
-      totalTickets: countMap[r.code] || 0,
-      paidTickets: paidCountMap[r.code] || 0,
-    }));
-
-    // Summary stats
-    const totalReferrals = await prisma.referral.count();
-    const activeReferrals = await prisma.referral.count({ where: { isActive: true } });
-    const totalClicks = await prisma.referral.aggregate({ _sum: { clicks: true } });
-    const totalTicketsReferred = await prisma.raffleTicket.count({ where: { referralCode: { not: null }, ...ofYear } });
-    const totalPaidReferred = await prisma.raffleTicket.count({ where: { referralCode: { not: null }, status: 'PAID', ...ofYear } });
-
-    return res.json({
-      referrals: enriched,
-      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
-      stats: {
-        totalReferrals,
-        activeReferrals,
-        totalClicks: totalClicks._sum.clicks || 0,
-        totalTicketsReferred,
-        totalPaidReferred,
-      },
-    });
+    const { skip, limit, answer } = pageOf(req.query, 25);
+    const { count, ...list } = await referralList(req.query, skip, limit);
+    return res.json({ ...list, pagination: answer(count) });
   } catch (err) {
     console.error('[Admin Referral] List error:', err);
     return res.status(500).json({ error: { code: 'INTERNAL', message: 'Failed to fetch referrals' } });
@@ -107,7 +43,7 @@ adminReferralsRouter.get('/tickets/:code', async (req, res) => {
 adminReferralsRouter.post('/', async (req, res) => {
   try {
     const { code, influencerName, influencerEmail, influencerPhone } = req.body;
-    if (!code || !influencerName) {
+    if (!String(code ?? '').trim() || !String(influencerName ?? '').trim()) {
       return res.status(400).json({ error: { code: 'VALIDATION', message: 'code and influencerName are required' } });
     }
 
@@ -174,37 +110,20 @@ adminReferralsRouter.delete('/:id', async (req, res) => {
   }
 });
 
-// ─── GET /export — CSV export ────────────────────────────────────────────────
+// ─── GET /export — CSV of the list, then the tickets bought with its codes ────
 adminReferralsRouter.get('/export', async (req, res) => {
   try {
-    const referrals = await prisma.referral.findMany({ orderBy: { createdAt: 'desc' } });
+    const { referrals, tickets } = await referralsForExport(req.query);
+    const csv = [
+      toCsv(['Referral Code', 'Name', 'Email', 'Phone', 'Clicks', 'Total Tickets', 'Paid Tickets', 'Active', 'Created At'],
+        referrals.map((r) => [r.code, r.influencerName, r.influencerEmail, r.influencerPhone, r.clicks, r.totalTickets, r.paidTickets, r.isActive, r.createdAt])),
+      toCsv(['Ticket ID', 'Referral Code', 'Name', 'Email', 'Phone', 'Status', 'Created At'],
+        tickets.map((t) => [t.id, t.referralCode, `${t.firstName} ${t.lastName}`, t.email, t.phoneNumber, t.status, t.createdAt])),
+    ].join('\r\n');
 
-    // Raffle tickets with referral codes; ?year=2027 for one event.
-    const year = yearParam(req.query.year);
-    const tickets = await prisma.raffleTicket.findMany({
-      where: { referralCode: { not: null }, ...(year ? { eventYear: year } : {}) },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    // Build CSV
-    const header = 'Referral Code,Influencer,Email,Phone,Clicks,Total Tickets,Paid Tickets,Active,Created At';
-    const rows = referrals.map((r) => {
-      const total = tickets.filter((t) => t.referralCode === r.code).length;
-      const paid = tickets.filter((t) => t.referralCode === r.code && t.status === 'PAID').length;
-      return `${r.code},"${r.influencerName}",${r.influencerEmail || ''},${r.influencerPhone || ''},${r.clicks},${total},${paid},${r.isActive},${new Date(r.createdAt).toISOString()}`;
-    });
-
-    // Add ticket detail section
-    const ticketHeader = '\n\nTicket ID,Referral Code,Name,Email,Phone,Status,Created At';
-    const ticketRows = tickets.map((t) =>
-      `${t.id},${t.referralCode},"${t.firstName} ${t.lastName}",${t.email},${t.phoneNumber || ''},${t.status},${new Date(t.createdAt).toISOString()}`
-    );
-
-    const csv = [header, ...rows, ticketHeader, ...ticketRows].join('\n');
-
-    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename=referrals_${new Date().toISOString().split('T')[0]}.csv`);
-    return res.send(csv);
+    return res.send('\uFEFF' + csv); // BOM so Excel reads UTF-8
   } catch (err) {
     console.error('[Admin Referral] Export error:', err);
     return res.status(500).json({ error: { code: 'INTERNAL', message: 'Export failed' } });
