@@ -9,7 +9,7 @@
  */
 import type { Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
-import { PAID_STATUSES, getRider } from './registrations/entries.js';
+import { PAID_STATUSES, entryRiders, getRider } from './registrations/entries.js';
 import { dobDateOf } from './registrations/riderRows.js';
 import { syncRiderModel, syncRiderModelForEntries } from './backfills/riderModel.js';
 
@@ -94,7 +94,7 @@ export async function moveRider(id: string, targetRiderId: string) {
         await syncRiderModelForEntries([from.registrations.find(r => r.id !== id)!.id], tx);
         return row;
     });
-    return { rider: moved, fromEntryId, toEntryId };
+    return { rider: moved, fromEntryId, toEntryId, fromTeam: from.teamName, toTeam: to.teamName };
 }
 
 /** Cancels the rider's whole entry (team / family). Rows, bibs and payments are kept. */
@@ -107,6 +107,8 @@ export async function cancelEntry(id: string, by: string) {
     });
     // The entry's status follows its riders.
     await syncRiderModel([id]);
+    // A cancelled entry is no longer the account's saved draft, so they can start a new one.
+    if (rider.registrationGroupId) await prisma.registrationGroup.update({ where: { id: rider.registrationGroupId }, data: { draftKey: null } });
     return { cancelled: count, entryId: rider.registrationGroupId };
 }
 
@@ -116,6 +118,38 @@ export async function addRefundNote(id: string, input: { note: string; amountKes
     return prisma.refundNote.create({
         data: { registrationGroupId: rider.registrationGroupId, registrationId: id, note: input.note, amountKes: input.amountKes ?? null, adminId: admin.id, adminEmail: admin.email },
     });
+}
+
+/** One rider with their entry: everyone in it, what was received for it, and the rider's bike hire and check-in. */
+export async function riderWithEntry(id: string) {
+    const rider = await getRider(id);
+    if (!rider) throw notFound();
+    const { registrationGroup: entry, bikeHire, ...registration } = rider;
+    const entryId = rider.registrationGroupId;
+    const [riders, payments, checkIn] = await Promise.all([
+        entryId ? entryRiders(entryId) : [rider],
+        prisma.payment.findMany({
+            where: entryId ? { registrationGroupId: entryId } : { registrationId: id },
+            orderBy: { createdAt: 'desc' },
+            select: { id: true, state: true, amountKes: true, mpesaReceiptNumber: true, createdAt: true },
+        }),
+        prisma.riderCheckIn.findFirst({ where: { registrationId: id }, select: { bibGivenAt: true, tshirtGivenAt: true, bikeGivenAt: true } }),
+    ]);
+    const sum = (rows: { amountKes: number | null }[]) => rows.reduce((n, r) => n + (r.amountKes ?? 0), 0);
+    const received = payments.filter(p => p.state === 'PAID');
+    return {
+        registration,
+        entry: {
+            id: entryId, type: entry?.type ?? rider.type, teamName: entry?.teamName ?? null,
+            // Payments received, or the amounts of riders confirmed by hand when that is more.
+            paidKes: Math.max(sum(received), sum(riders.filter(r => r.status === 'PAID' || r.status === 'CONFIRMED'))),
+            riders: riders.map(r => ({ id: r.id, firstName: r.firstName, lastName: r.lastName, status: r.status, isCaptain: r.isCaptain, category: r.category })),
+        },
+        // The payment that settled the entry; without one, the latest try.
+        payment: received[0] ?? payments[0] ?? null,
+        bikeHire: bikeHire ? { id: bikeHire.id, status: bikeHire.status } : null,
+        checkIn,
+    };
 }
 
 /** Refund notes and the audit trail for a rider's entry, newest first, for the detail drawer. */

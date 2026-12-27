@@ -104,18 +104,20 @@ export function hourly(year: number | undefined) {
         GROUP BY 1 ORDER BY 1`;
 }
 
+/** Age bands of Analytics and of the Registrations age filter. The last one starts at 56. */
+export const AGE_BANDS = [
+    { band: '<18', min: 0, max: 17 }, { band: '18-25', min: 18, max: 25 }, { band: '26-35', min: 26, max: 35 },
+    { band: '36-45', min: 36, max: 45 }, { band: '46-55', min: 46, max: 55 }, { band: '55+', min: 56, max: 150 },
+];
+
 /** Paid riders per age band on the day the numbers are read, from the real birth date. */
 export async function ageBands(year: number | undefined, now: Date) {
-    const bands = [
-        { band: '<18', min: 0, max: 17 }, { band: '18-25', min: 18, max: 25 }, { band: '26-35', min: 26, max: 35 },
-        { band: '36-45', min: 36, max: 45 }, { band: '46-55', min: 46, max: 55 }, { band: '55+', min: 56, max: 999 },
-    ];
     const rows = await prisma.$queryRaw<{ age: number; n: number }[]>`
         SELECT EXTRACT(YEAR FROM AGE(${now}::date, "dobDate"))::int AS age, COUNT(*)::int AS n
         FROM "Registration"
         WHERE "dobDate" IS NOT NULL AND "status" IN ('PAID', 'CONFIRMED', 'COMPLEMENTARY') ${yearSql(year, Prisma.sql`"eventYear"`)}
         GROUP BY 1`;
-    return bands.map(b => ({ band: b.band, count: rows.filter(r => r.age >= b.min && r.age <= b.max).reduce((s, r) => s + r.n, 0) }));
+    return AGE_BANDS.map(b => ({ band: b.band, count: rows.filter(r => r.age >= b.min && r.age <= b.max).reduce((s, r) => s + r.n, 0) }));
 }
 
 /** Paid riders and their amounts per circuit of the entry, with the circuit's name. */

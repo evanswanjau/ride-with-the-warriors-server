@@ -170,13 +170,14 @@ export function entryCodeOf(entry: { id: string; legacyGroupId: string | null },
 
 /**
  * Sets an entry's status (admin). Paid statuses assign bibs, send confirmations and mark a
- * bundled bike hire paid. Returns the entry's riders.
+ * bundled bike hire paid. Returns the entry's riders. Cancelling is not a plain status change:
+ * it goes through cancelEntry (services/adminRegistrations.ts), which keeps who and when.
  */
-export async function setEntryStatus(entryId: string, status: RegistrationStatus) {
+export async function setEntryStatus(entryId: string, status: Exclude<RegistrationStatus, 'CANCELLED'>) {
     await prisma.$transaction(async (tx) => {
-        // An entry that is paid or cancelled is no longer the account's saved draft.
+        // An entry that is paid is no longer the account's saved draft.
         await tx.registrationGroup.update({ where: { id: entryId }, data: { status, ...(status !== 'UNPAID' ? { draftKey: null } : {}) } });
-        await tx.registration.updateMany({ where: { registrationGroupId: entryId }, data: { status } });
+        await tx.registration.updateMany({ where: { registrationGroupId: entryId }, data: { status, cancelledAt: null, cancelledBy: null } });
     });
     if (PAID_STATUSES.includes(status)) await settleEntryPaid(entryId, {});
     return entryRiders(entryId);

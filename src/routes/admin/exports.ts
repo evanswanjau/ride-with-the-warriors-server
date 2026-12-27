@@ -5,13 +5,15 @@
  *   GET /api/v1/admin/exports/raffle.csv?year=2026
  *   GET /api/v1/admin/exports/donations.csv?year=2026
  *
- * Every year when ?year is missing. Any admin role (viewer included) may export.
+ * Every year when ?year is missing. The registrations file takes the same search and filters as
+ * the Registrations page (services/registrations/adminList.ts). Any admin role (viewer included) may export.
  */
 import { Router, type Response } from 'express';
 import { prisma } from '../../storage/prisma.js';
 import { requireAdmin } from '../../middleware/auth.js';
 import { yearParam } from '../../services/events.js';
 import { toCsv, type CsvValue } from '../../utils/csv.js';
+import { registrationOrder, registrationWhere } from '../../services/registrations/adminList.js';
 import { entryCodeOf } from '../../services/registrations/entries.js';
 
 export const adminExportsRouter = Router();
@@ -27,8 +29,8 @@ adminExportsRouter.get('/registrations.csv', async (req, res, next) => {
     try {
         const year = yearParam(req.query.year);
         const regs = await prisma.registration.findMany({
-            where: year ? { eventYear: year } : {},
-            orderBy: [{ eventYear: 'desc' }, { createdAt: 'asc' }],
+            where: registrationWhere(req.query),
+            orderBy: req.query.sort ? registrationOrder(req.query) : [{ eventYear: 'desc' }, { createdAt: 'asc' }],
             omit: { payload: true, pricing: true, classifications: true },
             include: { bikeHire: { select: { status: true } }, registrationGroup: { select: { legacyGroupId: true, type: true, circuitId: true, teamName: true } } },
         });
@@ -38,11 +40,13 @@ adminExportsRouter.get('/registrations.csv', async (req, res, next) => {
             'id', 'eventYear', 'groupId', 'registrationGroupId', 'riderProfileId', 'type', 'circuit', 'category', 'status', 'bib',
             'firstName', 'lastName', 'gender', 'dob', 'idNumber', 'email', 'phone', 'tshirtSize', 'teamName', 'isCaptain',
             'guardianName', 'emergencyContactName', 'emergencyPhone', 'isMilitary', 'totalAmount', 'bikeHire', 'mpesaCode', 'createdAt', 'cancelledAt',
+            'service', 'rank', 'serviceNumber', 'unit',
         ], regs.map(r => [
             r.id, r.eventYear, r.registrationGroup ? entryCodeOf({ id: r.registrationGroupId!, legacyGroupId: r.registrationGroup.legacyGroupId }, r.id) : r.id,
             r.registrationGroupId, r.riderProfileId, r.registrationGroup?.type ?? '', r.registrationGroup?.circuitId ?? '', r.category, r.status, r.bibNumber,
             r.firstName, r.lastName, r.gender, r.dob, r.idNumber, r.email, r.phoneNumber, r.tshirtSize, r.registrationGroup?.teamName ?? '', r.isCaptain,
             r.guardianName, r.emergencyContactName, r.emergencyPhone, r.isMilitary, r.amountKes ?? 0, r.bikeHire?.status ?? '', r.mpesaCode, r.createdAt, r.cancelledAt,
+            r.service, r.rank, r.serviceNumber, r.unit,
         ]));
     } catch (err) {
         next(err);
