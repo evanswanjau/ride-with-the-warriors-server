@@ -389,6 +389,8 @@ model Payment {
   eventYear           Int?
   /// What was asked for, whole KES, when less or more came in (`amount` is then what was received).
   askedKes            Int?
+  /// What was given back when its problem was closed, whole KES (refunds of entries are RefundNote).
+  refundedKes         Int?
   /// MPESA (a prompt or a matched M-Pesa code) | CASH | BANK. The last two are typed in by an admin.
   method              String                @default("MPESA")
   recordedBy          String?

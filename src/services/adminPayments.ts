@@ -6,6 +6,7 @@ import type { PaymentState, Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
 import { createdWhere, known, listOf, phoneStarts, searchTerms, type ListQuery } from './adminFilters.js';
 import { yearParam } from './events.js';
+import { refundedKes } from './moneyTools.js';
 import { paymentProblems, plainReason, PROBLEM_KINDS, type ProblemKind } from './paymentProblems.js';
 
 type Where = Prisma.PaymentWhereInput;
@@ -28,18 +29,8 @@ export function paidFor(p: { purpose: string | null; bikeHireId: string | null; 
     return p.registrationId || p.registrationGroupId ? 'registration' : null;
 }
 
-/** Payments for items of one event year: its entries, donations, bike hires and raffle tickets. */
-export function paymentYearWhere(year: number | undefined): Where {
-    if (!year) return {};
-    return {
-        OR: [
-            { registrationGroup: { eventYear: year } },
-            { donation: { eventYear: year } },
-            { bikeHire: { eventYear: year } },
-            { raffleTickets: { some: { raffleTicket: { eventYear: year } } } },
-        ],
-    };
-}
+/** Payments of one event year; kept on the payment, so a deleted item's money stays in its year. */
+export const paymentYearWhere = (year: number | undefined): Where => (year ? { eventYear: year } : {});
 
 /** Every word has to match: the payer or their team, a phone, the M-Pesa code, a bib or a ticket number. */
 async function searchWhere(search: unknown): Promise<Where[]> {
@@ -90,7 +81,7 @@ async function readQuery(q: ListQuery) {
     const statuses = listOf(q.status).map(s => s.toUpperCase());
     const tab: Where = kind ? { id: { in: problems.filter(p => kind === 'ALL' || p.kind === kind).map(p => p.id) } }
         : statuses.length ? { state: { in: known(statuses, STATES) } } : {};
-    return { base, tab, purpose: purposeWhere(listOf(q.purpose)), problemIds: problems.map(p => p.id) };
+    return { base, tab, purpose: purposeWhere(listOf(q.purpose)), problems };
 }
 
 /** The list's rows with who paid, what for and what went wrong. */
@@ -106,7 +97,11 @@ type Row = Prisma.PaymentGetPayload<typeof ROW>;
 
 const REJECTED = 'Rejected by admin: ';
 
-function reasonOf(p: Pick<Row, 'failureReason' | 'flagReason' | 'state'>): string | null {
+function reasonOf(p: Pick<Row, 'failureReason' | 'flagReason' | 'state' | 'problem' | 'problemResolution'>): string | null {
+    if (p.problem) {
+        const what = plainReason({ kind: 'FLAGGED', failureReason: null, flagReason: null, problem: p.problem });
+        return p.problemResolution === 'REFUNDED' ? `${what}; given back` : p.problemResolution ? `${what}; accepted` : what;
+    }
     // The admin's own words, unless none were given and the flag's text stands there.
     if (p.failureReason?.startsWith(REJECTED)) {
         const note = p.failureReason.slice(REJECTED.length);
@@ -151,23 +146,26 @@ async function describe(rows: Row[]) {
 }
 
 export async function paymentList(q: ListQuery, skip: number, take: number) {
-    const { base, tab, purpose, problemIds } = await readQuery(q);
+    const { base, tab, purpose, problems } = await readQuery(q);
     const where: Where = { AND: [...base, tab, purpose] };
     const tabs: Where = { AND: [...base, purpose] };
-    const [rows, count, paid, byState, byProblem, purposes] = await Promise.all([
+    const [rows, count, paid, byState, open, refunded, purposes] = await Promise.all([
         prisma.payment.findMany({ ...ROW, where, skip, take, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] }),
         prisma.payment.count({ where }),
         prisma.payment.aggregate({ where: { AND: [where, { state: 'PAID' }] }, _sum: { amountKes: true } }),
         prisma.payment.groupBy({ by: ['state'], where: tabs, _count: true }),
-        prisma.payment.groupBy({ by: ['state'], where: { AND: [tabs, { id: { in: problemIds } }] }, _count: true }),
+        prisma.payment.findMany({ where: { AND: [tabs, { id: { in: problems.map(p => p.id) } }] }, select: { id: true } }),
+        refundedKes({ AND: [where, { state: 'PAID' }] }),
         Promise.all(PAID_FOR.map(async value => ({ value, count: await prisma.payment.count({ where: { AND: [...base, tab, PURPOSES[value]] } }) }))),
     ]);
+    const paidKes = paid._sum.amountKes ?? 0;
+    const shown = new Set(open.map(p => p.id));
     return {
         payments: await describe(rows),
-        totals: { count, paidKes: paid._sum.amountKes ?? 0 },
+        totals: { count, paidKes, refundedKes: refunded, netKes: paidKes - refunded },
         // For the tabs, with the other filters applied.
         counts: Object.fromEntries(byState.map(g => [g.state ?? 'OTHER', g._count])),
-        problems: Object.fromEntries(PROBLEM_KINDS.map(kind => [kind, byProblem.find(g => g.state === kind)?._count ?? 0])),
+        problems: Object.fromEntries(PROBLEM_KINDS.map(kind => [kind, problems.filter(p => p.kind === kind && shown.has(p.id)).length])),
         purposes,
     };
 }

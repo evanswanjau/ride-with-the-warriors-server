@@ -18,6 +18,7 @@ import { buildEntryDraft, dobDateOf } from './riderRows.js';
 import { settleEntryPaid } from './settlement.js';
 import { assertRoom, assertRoomWithHolds } from '../riderCap.js';
 import { LOCKED_TX } from '../numbering.js';
+import { recordMarkedPaid, undoMarkedPaid } from '../handMarks.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -165,16 +166,27 @@ export function entryCodeOf(entry: { id: string; legacyGroupId: string | null },
 }
 
 /**
- * Sets an entry's status (admin). Paid statuses assign bibs, send confirmations and mark a
- * bundled bike hire paid. Returns the entry's riders. Cancelling is not a plain status change:
+ * Sets an entry's status (admin). Paid statuses assign bibs and send confirmations; paid from
+ * unpaid is recorded as cash and pays the entry's bike too (services/handMarks.ts). Returns the entry's riders. Cancelling is not a plain status change:
  * it goes through cancelEntry (services/adminRegistrations.ts), which keeps who and when.
  */
-export async function setEntryStatus(entryId: string, status: Exclude<RegistrationStatus, 'CANCELLED'>) {
-    await prisma.$transaction(async (tx) => {
+export async function setEntryStatus(entryId: string, status: Exclude<RegistrationStatus, 'CANCELLED'>, by = 'admin') {
+    const wasUnpaid = await prisma.$transaction(async (tx) => {
+        const [was] = await tx.$queryRaw<{ status: string }[]>`SELECT "status"::text FROM "RegistrationGroup" WHERE "id" = ${entryId} FOR UPDATE`;
+        const riders = await tx.registration.findMany({ where: { registrationGroupId: entryId }, orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }], select: { id: true, status: true, amountKes: true } });
+        const money = { registrationGroupId: entryId, bikeHireId: null };
+        if (status === 'UNPAID') await undoMarkedPaid(tx, money, by);
+        else if (status !== 'COMPLEMENTARY') {
+            // Only what is still owed: some riders of a pay-your-own-share team may have paid.
+            const owed = riders.filter(r => r.status === 'UNPAID').reduce((sum, r) => sum + (r.amountKes ?? 0), 0);
+            await recordMarkedPaid(tx, { purpose: 'REGISTRATION', registrationGroupId: entryId, registrationId: riders[0]?.id }, owed, by);
+        }
         // An entry that is paid is no longer the account's saved draft.
         await tx.registrationGroup.update({ where: { id: entryId }, data: { status, ...(status !== 'UNPAID' ? { draftKey: null } : {}) } });
         await tx.registration.updateMany({ where: { registrationGroupId: entryId }, data: { status, cancelledAt: null, cancelledBy: null } });
+        return was?.status === 'UNPAID';
     });
-    if (PAID_STATUSES.includes(status)) await settleEntryPaid(entryId, {});
+    // A bike still unpaid was part of the price only while the entry was unpaid.
+    if (PAID_STATUSES.includes(status)) await settleEntryPaid(entryId, { bikes: wasUnpaid });
     return entryRiders(entryId);
 }

@@ -60,6 +60,8 @@ export async function settleRiderPaid(riderId: string, receipt: string | null): 
             data: { status: 'PAID', placeHeldUntil: null, ...(receipt ? { mpesaCode: receipt } : {}) },
         });
         if (moved.count === 0) return null;
+        // The hire bike is part of its own rider's share (splitPayment.fixTeam).
+        await tx.bikeHire.updateMany({ where: { registrationId: riderId, status: 'PENDING' }, data: { status: 'PAID' } });
         const left = await tx.registration.count({ where: { registrationGroupId: row.registrationGroupId, status: 'UNPAID' } });
         if (left === 0) {
             await tx.registrationGroup.updateMany({
@@ -71,8 +73,6 @@ export async function settleRiderPaid(riderId: string, receipt: string | null): 
         return { entryId: row.registrationGroupId, rider: riders.find(r => r.id === riderId)!, whole: left === 0 };
     }, LOCKED_TX);
     if (!done) return null;
-    // The hire bike is part of its own rider's share (splitPayment.fixTeam).
-    await prisma.bikeHire.updateMany({ where: { registrationId: riderId, status: 'PENDING' }, data: { status: 'PAID' } });
     if (done.whole) {
         await prisma.waitlistEntry.updateMany({ where: { entryId: done.entryId, status: 'WAITING' }, data: { status: 'PAID' } });
     }
@@ -85,7 +85,7 @@ export async function settleRiderPaid(riderId: string, receipt: string | null): 
  * Marks an UNPAID entry and its riders PAID (when `pay` is given: a successful payment), then
  * numbers and confirms it. Returns false when the entry was not UNPAID to pay.
  */
-export async function settleEntryPaid(entryId: string, pay: { receipt?: string | null } | Record<string, never>): Promise<boolean> {
+export async function settleEntryPaid(entryId: string, pay: { receipt?: string | null } | { bikes?: boolean }): Promise<boolean> {
     // Paid and numbered in one transaction: a rider is never left paid without a bib when the
     // numbering fails (a payment callback that errors is retried and settles it then).
     const riders = await prisma.$transaction(async (tx) => {
@@ -111,13 +111,16 @@ export async function settleEntryPaid(entryId: string, pay: { receipt?: string |
                 if (first) await tx.registration.update({ where: { id: first.id }, data: { mpesaCode: pay.receipt } });
             }
         }
+        // The hire bike is part of the entry's price; one added after paying is paid on its own.
+        if ('receipt' in pay || ('bikes' in pay && pay.bikes)) {
+            await tx.bikeHire.updateMany({ where: { registration: { registrationGroupId: entryId }, status: 'PENDING' }, data: { status: 'PAID' } });
+        }
         const anchor = await tx.registration.findFirst({ where: { registrationGroupId: entryId }, select: { id: true } });
         return anchor ? assignBibsIn(tx, anchor.id) : null;
     }, LOCKED_TX);
     if (!riders) return false;
     await warnOverCap(riders[0]?.eventYear);
     await confirmRiders(entryId, riders);
-    await prisma.bikeHire.updateMany({ where: { registration: { registrationGroupId: entryId }, status: 'PENDING' }, data: { status: 'PAID' } });
     // Paid after all (places freed up): no longer on the waitlist (services/registrations/waitlist.ts).
     await prisma.waitlistEntry.updateMany({ where: { entryId, status: 'WAITING' }, data: { status: 'PAID' } });
     return true;

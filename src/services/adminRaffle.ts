@@ -1,9 +1,10 @@
 /** The admin Raffle list: one reading of its search and filters for the list, its numbers and the CSV export. */
 import type { Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
+import { recordMarkedPaid, undoMarkedPaid } from './handMarks.js';
+import { assignTicketNumbersIn, lockRaffles, LOCKED_TX } from './numbering.js';
 import { createdWhere, known, listOf, phoneStarts, searchTerms, type ListQuery } from './adminFilters.js';
-import { raffleTotals } from './dashboardStats.js';
-import { yearParam } from './events.js';
+import { FALLBACK_EVENT, yearParam } from './events.js';
 
 type Where = Prisma.RaffleTicketWhereInput;
 /** ?referralCode=NONE: tickets bought without a code. */
@@ -40,7 +41,7 @@ function ticketWhere(q: ListQuery, without?: 'status' | 'referralCode'): Where {
             year ? { eventYear: year } : {},
             ...searchWhere(q.search),
             ...createdWhere(q),
-            ...(statuses.length && without !== 'status' ? [{ status: { in: known(statuses, ['PAID', 'UNPAID']) } }] : []),
+            ...(statuses.length && without !== 'status' ? [{ status: { in: known(statuses, ['PAID', 'UNPAID', 'VOID']) } }] : []),
             ...(codes.length && without !== 'referralCode' ? [codeWhere(codes)] : []),
         ],
     };
@@ -48,21 +49,24 @@ function ticketWhere(q: ListQuery, without?: 'status' | 'referralCode'): Where {
 
 export async function ticketList(q: ListQuery, skip: number, take: number) {
     const where = ticketWhere(q);
-    const [rows, byYear, byStatus, byCode, all] = await Promise.all([
+    const year = yearParam(q.year);
+    const [rows, count, paid, unpriced, byStatus, byCode, sold] = await Promise.all([
         prisma.raffleTicket.findMany({ where, skip, take, omit: { paymentDetails: true }, include: { _count: { select: { payments: true } } }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] }),
-        prisma.raffleTicket.groupBy({ by: ['eventYear', 'status'], where, _count: true }),
+        prisma.raffleTicket.count({ where }),
+        prisma.raffleTicket.aggregate({ where: { AND: [where, { status: 'PAID' }] }, _sum: { priceKes: true } }),
+        prisma.raffleTicket.count({ where: { AND: [where, { status: 'PAID', priceKes: null }] } }),
         prisma.raffleTicket.groupBy({ by: ['status'], where: ticketWhere(q, 'status'), _count: true }),
         prisma.raffleTicket.groupBy({ by: ['referralCode'], where: ticketWhere(q, 'referralCode'), _count: { _all: true } }),
-        raffleTotals(yearParam(q.year)),
+        prisma.raffleTicket.count({ where: { ...(year ? { eventYear: year } : {}), status: 'PAID' } }),
     ]);
     return {
         tickets: rows.map(({ _count, ...t }) => ({ ...t, hasPayment: _count.payments > 0 })),
         totals: {
-            count: byYear.reduce((n, g) => n + g._count, 0),
-            // Each ticket at its own year's price, as on the Overview.
-            paidKes: byYear.filter(g => g.status === 'PAID').reduce((n, g) => n + g._count * all.priceFor(g.eventYear), 0),
+            count,
+            // Each ticket at the price it was sold for, as on the Overview.
+            paidKes: (paid._sum.priceKes ?? 0) + unpriced * FALLBACK_EVENT.rafflePrice,
             /** Paid tickets of the whole year, whatever the filters. */
-            sold: all.paid,
+            sold,
         },
         counts: Object.fromEntries(byStatus.map(g => [g.status, g._count])),
         referrals: byCode.map(g => ({ value: g.referralCode ?? NO_CODE, count: g._count._all })).sort((a, b) => b.count - a.count),
@@ -71,3 +75,38 @@ export async function ticketList(q: ListQuery, skip: number, take: number) {
 
 export const ticketsForExport = (q: ListQuery) =>
     prisma.raffleTicket.findMany({ where: ticketWhere(q), orderBy: [{ eventYear: 'desc' }, { createdAt: 'asc' }] });
+
+const paymentsOf = (id: string): Prisma.PaymentWhereInput => ({ raffleTicketIds: { has: id } });
+
+/** Marks a ticket paid (recorded as cash, and numbered) or not paid. A void ticket is returned as it is. */
+export async function setTicketPaid(id: string, paid: boolean, by: string) {
+    return prisma.$transaction(async (tx) => {
+        await lockRaffles(tx, [id]);
+        await tx.$queryRaw`SELECT "id" FROM "RaffleTicket" WHERE "id" = ${id} FOR UPDATE`;
+        const ticket = await tx.raffleTicket.findUnique({ where: { id } });
+        if (!ticket || ticket.status === 'VOID') return ticket;
+        if (!paid) await undoMarkedPaid(tx, paymentsOf(id), by);
+        else if (ticket.status !== 'PAID') await recordMarkedPaid(tx, { purpose: 'RAFFLE', raffleTicketIds: [id] }, ticket.priceKes ?? FALLBACK_EVENT.rafflePrice, by);
+        await tx.raffleTicket.update({ where: { id }, data: { status: paid ? 'PAID' : 'UNPAID' } });
+        if (paid) await assignTicketNumbersIn(tx, [id]);
+        return tx.raffleTicket.findUnique({ where: { id } });
+    }, LOCKED_TX);
+}
+
+/** Null when there is no such ticket. A paid ticket's money then waits under "To sort out". */
+export async function removeTicket(id: string, by: string): Promise<'deleted' | 'voided' | null> {
+    return prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "RaffleTicket" WHERE "id" = ${id} FOR UPDATE`;
+        const ticket = await tx.raffleTicket.findUnique({ where: { id } });
+        if (!ticket) return null;
+        if (ticket.status === 'VOID') return 'voided';
+        const live = await tx.payment.count({ where: { ...paymentsOf(id), status: { in: ['PAID', 'PENDING', 'FLAGGED'] } } });
+        if (ticket.status === 'UNPAID' && !ticket.ticketNumber && live === 0) {
+            await tx.raffleTicket.delete({ where: { id } });
+            return 'deleted';
+        }
+        await tx.raffleTicket.update({ where: { id }, data: { status: 'VOID', voidedAt: new Date(), voidedBy: by } });
+        await tx.payment.updateMany({ where: { ...paymentsOf(id), status: 'PAID', problem: null }, data: { problem: 'CANCELLED', problemAt: new Date() } });
+        return 'voided';
+    }, LOCKED_TX);
+}

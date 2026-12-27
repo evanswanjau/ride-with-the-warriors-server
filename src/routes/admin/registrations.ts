@@ -7,6 +7,7 @@ import { getRider, OLD_RIDER_COLUMNS, setEntryStatus } from '../../services/regi
 import {
     RegistrationActionError, addRefundNote, cancelEntry, editRiderDetails, moveRider, registrationHistory, riderWithEntry,
 } from '../../services/adminRegistrations.js';
+import { HasPaymentError } from '../../services/handMarks.js';
 import { registrationNumbers, registrationOptions, registrationOrder, registrationWhere } from '../../services/registrations/adminList.js';
 import { normalizePhone } from '../../utils/identity.js';
 import { yearParam } from '../../services/events.js';
@@ -147,7 +148,7 @@ const action = (fn: Handler) => async (req: AuthenticatedRequest, res: Response)
     try {
         await fn(req, res);
     } catch (err) {
-        if (err instanceof RegistrationActionError) return res.status(err.status).json({ error: { code: err.code, message: err.message } });
+        if (err instanceof RegistrationActionError || err instanceof HasPaymentError) return res.status(err.status).json({ error: { code: err.code, message: err.message } });
         console.error('[Admin] Registration action failed:', err);
         res.status(500).json({ error: { code: 'INTERNAL', message: 'Something went wrong. Try again.' } });
     }
@@ -170,7 +171,7 @@ adminRegistrationsRouter.patch('/:id', requireAdmin, action(async (req, res) => 
     // The whole entry (team / family) takes the status.
     const row = await getRider(req.params.id);
     if (!row?.registrationGroupId) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Registration not found' } });
-    const riders = await setEntryStatus(row.registrationGroupId, body.data.status);
+    const riders = await setEntryStatus(row.registrationGroupId, body.data.status, req.admin!.email);
     await audit(req, 'change-status', row.id, { from: row.status, to: body.data.status, reason: body.data.reason });
     res.json({ registration: riders.find(r => r.id === row.id) ?? riders[0] });
 }));

@@ -26,9 +26,10 @@ async function markProblem(p: Payment, problem: MoneyProblem) {
  * stays, what is missing is finished. `accepted`: an admin accepts the money as it is, so an
  * amount below the price pays the item too.
  */
-export async function applySuccess(p: Payment, purpose: PaymentPurpose | null, receipt: string | null, opts: { repeat?: boolean; accepted?: boolean } = {}) {
+export async function applySuccess(p: Payment, purpose: PaymentPurpose | null, receipt: string | null, opts: { repeat?: boolean; accepted?: boolean } = {}): Promise<MoneyProblem | null> {
     const problem = purpose ? await payItem(p, purpose, receipt, opts) : 'NO_ITEM';
     if (problem) await markProblem(p, problem);
+    return problem;
 }
 
 /** Compares the money with what the item costs now (the price may have changed since the prompt). */

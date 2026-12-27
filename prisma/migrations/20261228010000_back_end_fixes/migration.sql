@@ -16,6 +16,7 @@ ADD COLUMN     "problemResolution" TEXT,
 ADD COLUMN     "problemResolvedAt" TIMESTAMP(3),
 ADD COLUMN     "problemResolvedBy" TEXT,
 ADD COLUMN     "askedKes" INTEGER,
+ADD COLUMN     "refundedKes" INTEGER,
 ADD COLUMN     "recordedBy" TEXT;
 
 -- AlterTable

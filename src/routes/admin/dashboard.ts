@@ -27,7 +27,7 @@ adminDashboardRouter.get('/', requireAdmin, async (req, res) => {
         const now = new Date();
         const from = new Date(now.getTime() - 180 * DAY_MS); // 6 months; the client slices per chart
 
-        const [regs, raffle, staleUnpaid, checkouts, days, hours, ages, circuits, tshirts, genders, [recentRegs, recentPayments, recentRaffle], money, problems, latest, late] = await Promise.all([
+        const [regs, raffle, staleUnpaid, checkouts, days, hours, ages, circuits, tshirts, genders, [recentRegs, recentPayments, recentRaffle], money, problems, latest, late, unmatchedPayments] = await Promise.all([
             registrationTotals(year),
             raffleTotals(year),
             prisma.registration.count({ where: { ...where, status: 'UNPAID', createdAt: { lt: new Date(now.getTime() - 2 * DAY_MS) } } }),
@@ -43,6 +43,7 @@ adminDashboardRouter.get('/', requireAdmin, async (req, res) => {
             paymentProblems(year),
             latestActivity(year),
             lateRiders(year),
+            prisma.unmatchedCallback.count({ where: { success: true, resolvedAt: null } }),
         ]);
 
         const hourMap = new Map(hours.map(h => [h.hour, h.registrations]));
@@ -69,8 +70,8 @@ adminDashboardRouter.get('/', requireAdmin, async (req, res) => {
             ...recentRaffle.map(t => ({
                 type: 'RAFFLE',
                 title: `${cap(t.firstName)} ${cap(t.lastName)} bought raffle ticket`,
-                subtitle: `Ticket ${t.id} · KES ${raffle.priceFor(t.eventYear)}`,
-                amount: raffle.priceFor(t.eventYear),
+                subtitle: `Ticket ${t.id} · KES ${t.priceKes ?? 1000}`,
+                amount: t.priceKes ?? 1000,
                 status: t.state,
                 date: t.createdAt,
             })),
@@ -116,6 +117,8 @@ adminDashboardRouter.get('/', requireAdmin, async (req, res) => {
             circuits: circuits.circuits,
             money,
             paymentProblems: PROBLEM_KINDS.map(kind => ({ kind, count: problems.filter(p => p.kind === kind).length })),
+            /** M-Pesa money for a reference we do not know (GET /admin/payments/unmatched). */
+            unmatchedPayments,
             latest,
         });
     } catch (error) {

@@ -11,7 +11,8 @@ import { Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
 import { FALLBACK_EVENT } from './events.js';
 import { circuitHeading } from './circuits.js';
-import { PAYMENT_YEAR, PAYMENT_YEAR_JOIN } from './paymentYear.js';
+import { refundedKes } from './moneyTools.js';
+import { PAYMENT_YEAR } from './paymentYear.js';
 
 export const PAID_RIDER = ['PAID', 'CONFIRMED', 'COMPLEMENTARY'] as const;
 
@@ -45,22 +46,15 @@ export async function registrationTotals(year: number | undefined) {
     };
 }
 
+/** Income is what each ticket was sold for; tickets from before 2027 have their event's price. */
 export async function raffleTotals(year: number | undefined) {
     const where = year ? { eventYear: year } : {};
-    const [total, paidByYear, events] = await Promise.all([
-        prisma.raffleTicket.count({ where }),
-        prisma.raffleTicket.groupBy({ by: ['eventYear'], where: { ...where, state: 'PAID' }, _count: true }),
-        prisma.event.findMany({ select: { year: true, rafflePrice: true } }),
+    const [total, paid, unpriced] = await Promise.all([
+        prisma.raffleTicket.count({ where: { ...where, state: { not: 'VOID' } } }),
+        prisma.raffleTicket.aggregate({ where: { ...where, state: 'PAID' }, _count: true, _sum: { priceKes: true } }),
+        prisma.raffleTicket.count({ where: { ...where, state: 'PAID', priceKes: null } }),
     ]);
-    // Each ticket is charged at its own event's price.
-    const prices = new Map(events.map(e => [e.year, e.rafflePrice]));
-    const priceFor = (y: number) => prices.get(y) ?? FALLBACK_EVENT.rafflePrice;
-    return {
-        total,
-        paid: paidByYear.reduce((s, g) => s + g._count, 0),
-        revenue: paidByYear.reduce((s, g) => s + g._count * priceFor(g.eventYear), 0),
-        priceFor,
-    };
+    return { total, paid: paid._count, revenue: (paid._sum.priceKes ?? 0) + unpriced * FALLBACK_EVENT.rafflePrice };
 }
 
 /** Per Kenyan day since `from`: paid payment revenue, riders registered and riders paid. */
@@ -78,7 +72,7 @@ export async function dailyStats(year: number | undefined, from: Date, to: Date)
         FROM generate_series(${first}::date, ${last}::date, '1 day'::interval) AS d(day)
         LEFT JOIN (
             SELECT DATE(${kenya(Prisma.sql`p."createdAt"`)}) AS day, SUM(p."amountKes") AS revenue
-            FROM "Payment" p ${year ? PAYMENT_YEAR_JOIN : Prisma.empty}
+            FROM "Payment" p
             WHERE p."state" = 'PAID' AND p."createdAt" >= ${since} ${yearSql(year, PAYMENT_YEAR)}
             GROUP BY 1
         ) p ON p.day = d.day
@@ -155,11 +149,11 @@ export function recentActivity(year: number | undefined) {
         }),
         prisma.$queryRaw<{ amount: number; status: string; phone: string | null; createdAt: Date; registrationId: string | null }[]>`
             SELECT p."amountKes" AS amount, p."state"::TEXT AS status, p."phone", p."createdAt", p."registrationId"
-            FROM "Payment" p ${year ? PAYMENT_YEAR_JOIN : Prisma.empty} WHERE TRUE ${yearSql(year, PAYMENT_YEAR)}
+            FROM "Payment" p WHERE TRUE ${yearSql(year, PAYMENT_YEAR)}
             ORDER BY p."createdAt" DESC LIMIT 10`,
         prisma.raffleTicket.findMany({
             where, take: 10, orderBy: { createdAt: 'desc' },
-            select: { id: true, firstName: true, lastName: true, createdAt: true, state: true, eventYear: true },
+            select: { id: true, firstName: true, lastName: true, createdAt: true, state: true, priceKes: true },
         }),
     ]);
 }
@@ -168,12 +162,16 @@ export function recentActivity(year: number | undefined) {
 export async function moneyReceived(year: number | undefined) {
     const rows = await prisma.$queryRaw<{ purpose: string | null; payments: number; amount: number }[]>`
         SELECT p."purposeType"::text AS purpose, COUNT(*)::int AS payments, COALESCE(SUM(p."amountKes"), 0)::int AS amount
-        FROM "Payment" p ${year ? PAYMENT_YEAR_JOIN : Prisma.empty}
+        FROM "Payment" p
         WHERE p."state" = 'PAID' ${yearSql(year, PAYMENT_YEAR)}
         GROUP BY 1 ORDER BY 3 DESC`;
+    const amount = rows.reduce((sum, r) => sum + r.amount, 0);
+    const refunded = await refundedKes({ status: 'PAID', ...(year ? { eventYear: year } : {}) });
     return {
         payments: rows.reduce((sum, r) => sum + r.payments, 0),
-        amount: rows.reduce((sum, r) => sum + r.amount, 0),
+        amount,
+        refundedKes: refunded,
+        netKes: amount - refunded,
         bySource: rows,
     };
 }
@@ -214,7 +212,9 @@ export function latestActivity(year: number | undefined, take = 24) {
         (SELECT 'PAYMENT', COALESCE(pyg."teamName", r."firstName" || ' ' || r."lastName", pyd."name", k.name),
                 NULL, NULL, p."amountKes", p."purposeType"::text, p."registrationId",
                 COALESCE(NULLIF(p."mpesaReceiptNumber", ''), p."id"), p."id", p."donationId", p."createdAt"
-         FROM "Payment" p ${PAYMENT_YEAR_JOIN}
+         FROM "Payment" p
+         LEFT JOIN "RegistrationGroup" pyg ON pyg."id" = p."registrationGroupId"
+         LEFT JOIN "Donation" pyd ON pyd."id" = p."donationId"
          LEFT JOIN "Registration" r ON r."id" = p."registrationId"
          LEFT JOIN LATERAL (
              SELECT t."firstName" || ' ' || t."lastName" AS name

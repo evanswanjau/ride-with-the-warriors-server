@@ -109,18 +109,33 @@ async function eventStops(tx: Tx, target: PaymentTarget, years: number[]): Promi
     return null;
 }
 
+/** Money an admin records (services/moneyTools.ts): already received, so only its item and code are checked. */
+export type ByHand = { method: string; recordedBy: string; receipt: string | null; note: string };
+
+/** An M-Pesa code pays once. Holds the code until the transaction ends. */
+async function codeUsed(tx: Tx, code: string): Promise<boolean> {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`mpesa-code:${code}`}))::text`;
+    const [payments, flags] = await Promise.all([
+        tx.payment.count({ where: { mpesaReceiptNumber: { equals: code, mode: 'insensitive' }, status: { in: ['PENDING', 'PAID', 'FLAGGED'] } } }),
+        tx.paymentFlag.count({ where: { resolvedAt: null, details: { path: ['receipt'], equals: code } } }),
+    ]);
+    return payments + flags > 0;
+}
+
 /**
  * Saves the PENDING payment for a prompt BEFORE M-Pesa is asked, so money can never arrive that we
  * know nothing about. The item is locked while this runs: of two taps at once, one sends a prompt.
  * Older prompts for the item nobody answered are marked EXPIRED (a late success still pays them).
  */
-export async function beginAttempt(target: PaymentTarget, ref: string, amount: number, phone: string, now = new Date()): Promise<Payment | NoPrompt> {
+export async function beginAttempt(target: PaymentTarget, ref: string, amount: number, phone: string, now?: Date): Promise<Payment | NoPrompt>;
+export async function beginAttempt(target: PaymentTarget, ref: string, amount: number, phone: null, now: Date, byHand: ByHand): Promise<Payment | NoPrompt | 'code-used'>;
+export async function beginAttempt(target: PaymentTarget, ref: string, amount: number, phone: string | null, now = new Date(), byHand?: ByHand): Promise<Payment | NoPrompt | 'code-used'> {
     return prisma.$transaction(async (tx) => {
         const items = await lockItem(tx, target);
         if (items.length === 0 || (target.purpose === 'RAFFLE' && items.length !== new Set(target.raffleTicketIds).size)) return 'gone';
         if (items.some(i => i.status === 'CANCELLED' || i.status === 'VOID')) return 'gone';
         if (items.some(i => i.status !== 'UNPAID')) return 'paid';
-        if (items.some(i => i.amount !== null && i.amount !== Math.round(amount))) return 'changed';
+        if (!byHand && items.some(i => i.amount !== null && i.amount !== Math.round(amount))) return 'changed';
 
         const where = attemptsWhere(target);
         // Paid while the item is still being settled; or paid too little and waiting for an admin.
@@ -129,15 +144,20 @@ export async function beginAttempt(target: PaymentTarget, ref: string, amount: n
         if (taken.length) return 'checking';
         if (await tx.payment.count({ where: { ...where, status: 'PENDING', createdAt: { gt: new Date(now.getTime() - IN_FLIGHT_MS) } } })) return 'busy';
 
+        if (byHand?.receipt && await codeUsed(tx, byHand.receipt)) return 'code-used';
+
         const years = [...new Set(items.flatMap(i => i.eventYear ?? []))];
-        const stop = await eventStops(tx, target, years);
+        const stop = byHand ? null : await eventStops(tx, target, years);
         if (stop) return stop;
-        const bikes = bikesOf(target);
+        const bikes = byHand ? null : bikesOf(target);
         if (bikes && !await holdBikes(tx, years[0], bikes)) return 'no-bikes';
 
         await tx.payment.updateMany({ where: { ...where, status: 'PENDING' }, data: { status: 'EXPIRED', failureReason: 'Superseded by a new prompt' } });
         await clearFailure(tx, target);
-        return tx.payment.create({ data: attemptData(target, ref, amount, phone) });
+        return tx.payment.create({ data: {
+            ...attemptData(target, ref, amount, phone),
+            ...(byHand ? { method: byHand.method, recordedBy: byHand.recordedBy, mpesaReceiptNumber: byHand.receipt } : {}),
+        } });
     }, LOCKED_TX);
 }
 
@@ -267,7 +287,7 @@ export function checkOutcome(p: Pick<Payment, 'amount' | 'phone'>, o: Pick<Payme
     return problems.length ? { ok: false, kind: problems.join(','), expected, received } : { ok: true };
 }
 
-function purposeOf(p: Payment): PaymentPurpose | null {
+export function purposeOf(p: Payment): PaymentPurpose | null {
     if (p.purpose) return p.purpose as PaymentPurpose;
     if (p.bikeHireId) return 'BIKE_HIRE';
     if (p.donationId) return 'DONATION';
@@ -334,6 +354,14 @@ export async function settlePayment(o: PaymentOutcome): Promise<SettleResult> {
     }
 
     const receipt = o.receipt || o.mnoReference || null;
+    if (o.success && receipt && !payment.recordedBy && payment.status !== 'PAID') {
+        // An admin matched this money by its code before the bank's own answer came.
+        const known = await prisma.payment.findFirst({ where: { id: { not: payment.id }, status: 'PAID', recordedBy: { not: null }, mpesaReceiptNumber: { equals: receipt, mode: 'insensitive' } }, select: { id: true } });
+        if (known) {
+            await prisma.payment.updateMany({ where: { id: payment.id, status: { not: 'PAID' } }, data: { status: 'EXPIRED', failureReason: `Same money as payment ${known.id}` } });
+            return 'ignored';
+        }
+    }
     const moved = await prisma.payment.updateMany({
         // FLAGGED waits for an admin: no callback may settle it.
         where: o.success ? { id: payment.id, status: { notIn: ['PAID', 'FLAGGED'] } } : { id: payment.id, status: 'PENDING' },

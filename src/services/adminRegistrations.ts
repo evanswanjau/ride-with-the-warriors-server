@@ -73,6 +73,10 @@ export async function moveRider(id: string, targetRiderId: string) {
         throw refuse('MOVE_PAYMENT', 'Both entries must be paid, or both unpaid.');
     }
     if (from.registrations.length < 2) throw refuse('MOVE_LAST_RIDER', 'The rider is the only one in their entry. Cancel the entry instead.');
+    // The payment is kept on the rider who paid, and would leave the entry with them.
+    if (await prisma.payment.count({ where: { registrationId: id, bikeHireId: null, status: { in: ['PAID', 'PENDING', 'FLAGGED'] } } })) {
+        throw refuse('MOVE_PAYER', 'The payment for the whole entry is on this rider, so they cannot be moved. Move the other riders instead.');
+    }
     const max = to.eventCircuit?.teamMaxMembers;
     if (to.entryType === 'TEAM' && max && to.registrations.length >= max) throw refuse('MOVE_FULL', `That team already has ${max} riders.`);
 
