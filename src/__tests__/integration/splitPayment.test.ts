@@ -173,14 +173,14 @@ describe.skipIf(!hasDb)('Team split payment', () => {
         expect(dtb.refs).toHaveLength(2);
     });
 
-    it('a share paid while the rider is still settling is finished by finishPaidEntries', async () => {
+    it('a share paid while the rider is still settling is finished by finishPaidItems', async () => {
         const team = await readyTeam();
         const sent = await request.post(`/api/v1/entries/${team.entryId}/share-links`).set(team.headers).send({ send: false });
         const r = sent.body.riders[0];
         const old = new Date(Date.now() - 5 * 60_000);
         await prisma.payment.create({ data: { purpose: 'REGISTRATION', registrationId: r.riderId, registrationGroupId: team.entryId, riderShare: true, checkoutRequestId: randomUUID(), phone: PHONE, amount: r.amount, status: 'PAID', mpesaReceiptNumber: 'RCPT1', createdAt: old, updatedAt: old } });
-        const { finishPaidEntries } = await import('../../services/payments.js');
-        expect(await finishPaidEntries()).toBe(1);
+        const { finishPaidItems } = await import('../../services/payments.js');
+        expect(await finishPaidItems()).toBe(1);
         const row = await prisma.registration.findUniqueOrThrow({ where: { id: r.riderId } });
         expect(row).toMatchObject({ status: 'PAID', mpesaCode: 'RCPT1' });
         expect(row.bibNumber).toMatch(/-1$/);

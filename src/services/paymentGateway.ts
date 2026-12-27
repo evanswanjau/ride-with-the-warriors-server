@@ -18,7 +18,7 @@ export function paymentProvider(env: NodeJS.ProcessEnv = process.env): PaymentPr
 
 export const paymentGateway = {
     provider: () => paymentProvider(),
-    initiateStkPush(details: StkPushRequest): Promise<StkPushResult> {
+    initiateStkPush(details: StkPushRequest & { reference: string }): Promise<StkPushResult> {
         return paymentProvider() === 'sandbox'
             ? darajaSandbox.initiateStkPush(details)
             : dtbService.initiateStkPush(details);

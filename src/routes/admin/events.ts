@@ -8,7 +8,7 @@
  *   POST   /api/v1/admin/events/:year/:what/close       closes it now
  *
  * Reading needs any admin role; every change needs super_admin.
- * Only the current (newest) event can open registration or the raffle: new entries always go to it.
+ * Only the current event (services/events.ts pickCurrent) can open registration or the raffle: new entries always go to it.
  * Feedback can be opened for any year (it follows a ride that is over).
  * Every change is written to the admin audit log by auditAdminChanges.
  */
@@ -17,7 +17,7 @@ import { z } from 'zod';
 import { prisma } from '../../storage/prisma.js';
 import { requireAdmin, requireRole } from '../../middleware/auth.js';
 import { zodToApiError } from '../../validation/zodError.js';
-import { currentEvent, publicEvent, type EventRow } from '../../services/events.js';
+import { currentEvent, pickCurrent, publicEvent, type EventRow } from '../../services/events.js';
 import { clearPricingCache } from '../../services/pricing.js';
 import { copyCircuits } from '../../services/circuits.js';
 
@@ -85,7 +85,8 @@ adminEventsRouter.get('/', async (_req, res, next) => {
             prisma.pricingCategory.groupBy({ by: ['eventYear'], _count: true }),
         ]);
         const countByYear = new Map(counts.map(c => [c.eventYear, c._count]));
-        res.json({ events: events.map((e, i) => adminView(e, countByYear.get(e.year) ?? 0, i === 0)) });
+        const current = pickCurrent(events);
+        res.json({ events: events.map(e => adminView(e, countByYear.get(e.year) ?? 0, e === current)) });
     } catch (err) {
         next(err);
     }

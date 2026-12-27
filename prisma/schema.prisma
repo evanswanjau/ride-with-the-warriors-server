@@ -63,6 +63,9 @@ model Registration {
   // Set when an admin cancels the registration (rows are kept, never deleted).
   cancelledAt          DateTime?
   cancelledBy          String?
+  /// The saved rider this row belonged to: a cancelled row lets go of riderProfileId, so the
+  /// rider can enter the same year again.
+  cancelledProfileId   String?
   // Phase 4: the entry this row belongs to, and the reusable person record. The rider's details
   // stay snapshotted on this row, so editing a profile later never changes past entries.
   registrationGroupId  String?
@@ -291,6 +294,8 @@ model AdminInvite {
   email       String
   name        String
   role        String
+  /// A password reset for this admin; null for an invite of someone new.
+  adminId     String?
   tokenHash   String    @unique
   expiresAt   DateTime
   acceptedAt  DateTime?
@@ -380,12 +385,30 @@ model Payment {
   // status is then FLAGGED until an admin accepts or rejects it.
   flaggedAt           DateTime?
   flagReason          String?
+  /// The event year of the item, kept when the item is deleted (services/paymentYear.ts).
+  eventYear           Int?
+  /// What was asked for, whole KES, when less or more came in (`amount` is then what was received).
+  askedKes            Int?
+  /// MPESA (a prompt or a matched M-Pesa code) | CASH | BANK. The last two are typed in by an admin.
+  method              String                @default("MPESA")
+  recordedBy          String?
+  /// Money that landed but could not do its job: DUPLICATE | CANCELLED | NO_ITEM | SHORT | EXTRA.
+  /// Shown in "To sort out" until problemResolvedAt is set (services/moneyTools.ts).
+  problem             String?
+  problemAt           DateTime?
+  problemResolvedAt   DateTime?
+  problemResolvedBy   String?
+  /// REFUNDED | OK
+  problemResolution   String?
+  problemNote         String?
 
   @@index([registrationId])
   @@index([checkoutRequestId])
   @@index([donationId])
   @@index([bikeHireId])
   @@index([status, createdAt])
+  @@index([eventYear, createdAt])
+  @@index([problem, problemResolvedAt])
   @@index([registrationGroupId])
 }
 
@@ -462,6 +485,11 @@ model RaffleTicket {
   referralCode      String? // Referral code used at purchase
   // Assigned only once the ticket is paid. Unique per event year.
   ticketNumber      String?
+  /// The ticket's price when it was made, whole KES: a later price change never alters it.
+  priceKes          Int?
+  /// A cancelled ticket: it keeps its number and money, and never enters the draw.
+  voidedAt          DateTime?
+  voidedBy          String?
   eventYear         Int                   @default(2026)
   event             Event                 @relation(fields: [eventYear], references: [year], onDelete: Restrict)
   accountId         String?
@@ -627,6 +655,8 @@ model Event {
   // The feedback form is open between these (docs/EVENT_LIFECYCLE_PLAN.md); null = not set.
   feedbackOpensAt      DateTime?
   feedbackClosesAt     DateTime?
+  /// Automatic payment and ride reminders for this event (services/reminderScheduler.ts).
+  remindersOn          Boolean             @default(true)
   createdAt            DateTime            @default(now())
   updatedAt            DateTime            @updatedAt
   circuits             EventCircuit[]
@@ -697,6 +727,7 @@ enum PaymentState {
 enum RaffleTicketState {
   UNPAID
   PAID
+  VOID
 }
 
 enum DonationState {
@@ -854,4 +885,36 @@ model PaymentFlag {
 
   @@index([paymentId])
   @@index([resolvedAt])
+}
+
+/// A payment answer that matches no payment of ours: kept so an admin can find whose money it is.
+model UnmatchedCallback {
+  id         String    @id @default(uuid())
+  reference  String    @unique
+  success    Boolean
+  receipt    String?
+  amountKes  Int?
+  phone      String?
+  payload    Json?
+  createdAt  DateTime  @default(now())
+  resolvedAt DateTime?
+  resolvedBy String?
+  note       String?
+
+  @@index([resolvedAt, createdAt])
+}
+
+/// A message from the contact form (routes/enquiry.ts).
+model Enquiry {
+  id        String    @id @default(uuid())
+  name      String
+  email     String
+  phone     String?
+  subject   String?
+  message   String
+  createdAt DateTime  @default(now())
+  doneAt    DateTime?
+  doneBy    String?
+
+  @@index([doneAt, createdAt])
 }

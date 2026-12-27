@@ -259,6 +259,9 @@ describe.skipIf(!hasDb)('Bike stock and donations per event', () => {
 
         const first = await request.post('/api/v1/registrations').set('Authorization', `Bearer ${a}`).send(body());
         expect(first.status).toBe(201);
+        // An unpaid entry holds no bike; a paid one does.
+        expect((await request.get('/api/v1/events/current')).body.event.bikesLeft).toBe(1);
+        await prisma.bikeHire.updateMany({ where: { registrationId: first.body.registrationId }, data: { status: 'PAID' } });
         expect((await request.get('/api/v1/events/current')).body.event.bikesLeft).toBe(0);
         const second = await request.post('/api/v1/registrations').set('Authorization', `Bearer ${b}`).send(body());
         expect(second.status).toBe(409);

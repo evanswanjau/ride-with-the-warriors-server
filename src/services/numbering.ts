@@ -206,34 +206,48 @@ export async function assignTicketNumbers(ticketIds: string[]) {
 }
 
 /** Numbers are unique per event year; every year starts again at AA001. */
-async function assignTicketNumbersForYear(ticketIds: string[], eventYear: number) {
-    return prisma.$transaction(async (tx) => {
-        await lock(tx, raffleLock(eventYear));
+function assignTicketNumbersForYear(ticketIds: string[], eventYear: number) {
+    return prisma.$transaction(tx => numberTickets(tx, ticketIds, eventYear), LOCKED_TX);
+}
 
-        const tickets = await tx.raffleTicket.findMany({ where: { id: { in: ticketIds }, eventYear }, orderBy: { createdAt: 'asc' } });
-        const pending = tickets.filter(t => !t.ticketNumber);
-        if (pending.length === 0) return tickets;
+/** Holds the raffle numbers of the tickets' years until the transaction ends. Take it before locking tickets. */
+export async function lockRaffles(tx: Tx, ticketIds: string[]) {
+    const years = await tx.raffleTicket.findMany({ where: { id: { in: ticketIds } }, select: { eventYear: true }, distinct: ['eventYear'], orderBy: { eventYear: 'asc' } });
+    for (const { eventYear } of years) await lock(tx, raffleLock(eventYear));
+    return years.map(y => y.eventYear);
+}
 
-        const taken = await tx.raffleTicket.findMany({ where: { eventYear, ticketNumber: { not: null } }, select: { ticketNumber: true } });
-        const used = new Set(taken.map(t => codeToOrdinal(t.ticketNumber!)).filter(n => n > 0));
+/** assignTicketNumbers inside the caller's transaction. */
+export async function assignTicketNumbersIn(tx: Tx, ticketIds: string[]) {
+    for (const year of await lockRaffles(tx, ticketIds)) await numberTickets(tx, ticketIds, year);
+}
 
-        const assigned = new Map<string, string>();
-        let next = 1;
-        for (const t of pending) {
-            while (used.has(next)) next++;
-            const code = ordinalToCode(next);
-            if (!code) {
-                console.error('[Numbering] Raffle ticket range is full');
-                break;
-            }
-            used.add(next);
-            assigned.set(t.id, code);
+async function numberTickets(tx: Tx, ticketIds: string[], eventYear: number) {
+    await lock(tx, raffleLock(eventYear));
+
+    const tickets = await tx.raffleTicket.findMany({ where: { id: { in: ticketIds }, eventYear }, orderBy: { createdAt: 'asc' } });
+    const pending = tickets.filter(t => !t.ticketNumber);
+    if (pending.length === 0) return tickets;
+
+    const taken = await tx.raffleTicket.findMany({ where: { eventYear, ticketNumber: { not: null } }, select: { ticketNumber: true } });
+    const used = new Set(taken.map(t => codeToOrdinal(t.ticketNumber!)).filter(n => n > 0));
+
+    const assigned = new Map<string, string>();
+    let next = 1;
+    for (const t of pending) {
+        while (used.has(next)) next++;
+        const code = ordinalToCode(next);
+        if (!code) {
+            console.error('[Numbering] Raffle ticket range is full');
+            break;
         }
+        used.add(next);
+        assigned.set(t.id, code);
+    }
 
-        for (const [id, ticketNumber] of assigned) {
-            await tx.raffleTicket.update({ where: { id }, data: { ticketNumber } });
-        }
-        return tickets.map(t => ({ ...t, ticketNumber: t.ticketNumber ?? assigned.get(t.id) ?? null }));
-    }, LOCKED_TX);
+    for (const [id, ticketNumber] of assigned) {
+        await tx.raffleTicket.update({ where: { id }, data: { ticketNumber } });
+    }
+    return tickets.map(t => ({ ...t, ticketNumber: t.ticketNumber ?? assigned.get(t.id) ?? null }));
 }
 

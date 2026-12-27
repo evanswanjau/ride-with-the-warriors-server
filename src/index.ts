@@ -122,12 +122,12 @@ const port = Number(process.env.PORT ?? 4000);
 // On Vercel the app is only exported; it never listens and never starts node-cron,
 // whatever NODE_ENV is. Vercel Cron calls /api/cron/* instead (see vercel.json).
 if (shouldListen()) {
-  app.listen(port, async () => {
+  const server = app.listen(port, async () => {
     console.log(`[server] listening on http://localhost:${port} in ${process.env.NODE_ENV || 'development'} mode`);
 
     // Initialize email scheduler
     try {
-      const { initializeScheduler } = await import('./services/reminderScheduler.js');
+      const { startJobs } = await import('./services/jobs.js');
       const { verifyEmailConnection } = await import('./services/emailService.js');
 
       // Verify email connection
@@ -137,11 +137,27 @@ if (shouldListen()) {
       }
 
       // Start scheduler
-      initializeScheduler();
+      startJobs();
     } catch (error) {
       console.error('[server] Failed to initialize email services:', error);
     }
   });
+
+  // A restart (PM2 sends SIGINT) lets requests that are being answered finish, so a payment
+  // answer or a registration is not cut off half way. Keep PM2's kill_timeout above this.
+  const SHUTDOWN_MS = 10_000;
+  let stopping = false;
+  const stop = (signal: string) => {
+    if (stopping) return;
+    stopping = true;
+    console.log(`[server] ${signal}: finishing open requests`);
+    const force = setTimeout(() => process.exit(1), SHUTDOWN_MS);
+    force.unref();
+    server.close(() => { prisma.$disconnect().finally(() => process.exit(0)); });
+    server.closeIdleConnections();
+  };
+  process.on('SIGINT', () => stop('SIGINT'));
+  process.on('SIGTERM', () => stop('SIGTERM'));
 }
 
 export default app;

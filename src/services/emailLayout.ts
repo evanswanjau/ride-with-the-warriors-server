@@ -68,6 +68,7 @@ export interface RaffleTicketData {
   phoneNumber?: string | null;
   quantity: number;     // number of tickets purchased in this batch
   totalAmount: number;  // KES total paid
+  eventYear?: number;   // the raffle's event; the current one when left out
 }
 
 export interface EnquiryData {

@@ -120,7 +120,7 @@ async function promptShare(entry: RegistrationGroup, riderId: string, phoneNumbe
     if (rider.status === 'CANCELLED') return refusal(409, 'CANCELLED', 'This registration is cancelled.');
     if (rider.status !== 'UNPAID') return paid;
     // Paid while the rider is still being settled: never ask for the money twice.
-    if (await prisma.payment.count({ where: { registrationId: rider.id, riderShare: true, status: 'PAID' } })) return paid;
+    if (await prisma.payment.count({ where: { registrationId: rider.id, riderShare: true, status: 'PAID', problem: null } })) return paid;
     const amount = rider.amountKes ?? 0;
     if (amount === 0) {
         await settleRiderPaid(rider.id, null);
@@ -134,10 +134,7 @@ async function promptShare(entry: RegistrationGroup, riderId: string, phoneNumbe
         if (refused) return refused;
         throw err;
     }
-    return sendPrompt({ purpose: 'REGISTRATION', entryId: entry.id, registrationId: rider.id, riderShare: true }, amount, phoneNumber, {
-        release: () => releaseRiderPlace(rider.id),
-        settleSimulated: receipt => settleRiderPaid(rider.id, receipt),
-    });
+    return sendPrompt({ purpose: 'REGISTRATION', entryId: entry.id, registrationId: rider.id, riderShare: true }, amount, phoneNumber, () => releaseRiderPlace(rider.id));
 }
 
 /** The captain (the entry's account) pays one rider's share. Fixes the team on first use. */

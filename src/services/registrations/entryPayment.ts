@@ -9,8 +9,8 @@
  */
 import type { RegistrationGroup } from '../../generated/client/index.js';
 import { prisma } from '../../storage/prisma.js';
-import { paymentGateway } from '../paymentGateway.js';
-import { beginAttempt, recordAttempt, type PaymentTarget } from '../payments.js';
+import type { PaymentTarget } from '../payments.js';
+import { promptReply, sendItemPrompt, type PromptResult } from '../prompt.js';
 import { eventForYear, type EventRow } from '../events.js';
 import { assertRoomWithHolds, holdPlaces, PlacesHeldError, releasePlaces, RiderCapReachedError } from '../riderCap.js';
 import { LOCKED_TX } from '../numbering.js';
@@ -65,7 +65,7 @@ export async function startEntryPayment(stored: RegistrationGroup, riderId: stri
     }
     // A payment that went through while its entry is still being settled: a second "Pay" in
     // that moment must not ask for the money again.
-    if (await prisma.payment.count({ where: { registrationGroupId: entry.id, status: 'PAID' } })) return alreadyPaid;
+    if (await prisma.payment.count({ where: { registrationGroupId: entry.id, status: 'PAID', problem: null } })) return alreadyPaid;
     const missing = await missingForPayment(entry, event);
     if (missing.length) return incomplete(missing);
     const amount = amountDue(entry);
@@ -80,10 +80,7 @@ export async function startEntryPayment(stored: RegistrationGroup, riderId: stri
         if (refused) return refused;
         throw err;
     }
-    return sendPrompt({ purpose: 'REGISTRATION', entryId: entry.id, registrationId: riderId }, amount, phoneNumber, {
-        release: () => releasePlaces(entry.id),
-        settleSimulated: receipt => settleEntryPaid(entry.id, { receipt }),
-    });
+    return sendPrompt({ purpose: 'REGISTRATION', entryId: entry.id, registrationId: riderId }, amount, phoneNumber, () => releasePlaces(entry.id));
 }
 
 /** The rider cap's refusals as answers (409 RIDER_CAP_REACHED or PLACES_HELD); null for any other error. */
@@ -93,63 +90,21 @@ export function capRefusal(err: unknown): PaymentReply | null {
     return null;
 }
 
-/**
- * Sends the M-Pesa prompt for a registration payment whose places are held, and records it.
- * `release` gives the places back when the gateway refuses; `settleSimulated` settles a
- * simulated payment (PAYMENT_MODE=simulate).
- */
+/** Sends the prompt for a payment whose places are held. `release` gives them back when no prompt is out. */
 export async function sendPrompt(
-    target: Extract<PaymentTarget, { purpose: 'REGISTRATION' }>, amount: number, phoneNumber: string,
-    hooks: { release: () => Promise<void>; settleSimulated: (receipt: string) => Promise<unknown> },
+    target: Extract<PaymentTarget, { purpose: 'REGISTRATION' }>, amount: number, phoneNumber: string, release: () => Promise<void>,
 ): Promise<PaymentReply> {
-    const riderId = target.registrationId;
-    const ledger = { purpose: 'REGISTRATION', registrationId: riderId, registrationGroupId: target.entryId, riderShare: !!target.riderShare, phone: phoneNumber, amount };
-
-    // ── SIMULATION MODE ──────────────────────────────────────────────────────────
-    if (process.env.PAYMENT_MODE === 'simulate') {
-        console.log(`[STK Push SIM] Simulating payment for registration ${riderId} — KES ${amount}`);
-        await new Promise(r => setTimeout(r, 800));
-        const simRef = `SIM-${Date.now()}`;
-        try {
-            await prisma.payment.create({ data: { ...ledger, checkoutRequestId: simRef, status: 'PAID', mpesaReceiptNumber: simRef } });
-            await hooks.settleSimulated(simRef);
-        } catch (dbErr) { console.error('[STK Push SIM] DB error:', dbErr); }
-        return { status: 200, body: { success: true, transactionReference: simRef, message: 'Payment simulated successfully.' } };
-    }
-    // ─────────────────────────────────────────────────────────────────────────────
-
-    if (await beginAttempt(target) === 'busy') {
-        // The prompt already out keeps the hold it took (the hold was only extended).
-        return refusal(409, 'PAYMENT_IN_PROGRESS', 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.');
-    }
-
+    const keeps: PromptResult['kind'][] = ['sent', 'busy', 'checking', 'paid'];
+    let result: PromptResult;
     try {
-        const result = await paymentGateway.initiateStkPush({
-            registrationId: riderId,
-            amount,
-            phoneNumber,
-            callbackUrl: `${process.env.APP_URL || process.env.BASE_URL}/api/dtb/stkpush`,
-        });
-
-        if (result.success && result.transactionReference) {
-            const ref = result.transactionReference;
-            await recordAttempt(target, ref, amount, phoneNumber);
-            return { status: 200, body: { success: true, transactionReference: ref, message: result.message || 'M-Pesa prompt sent to your phone.' } };
-        }
-        console.error('[STK Push] Payment Failed Response:', result);
-        await hooks.release();
-        // Record the failed attempt with no checkoutRequestId
-        try {
-            await prisma.payment.create({ data: { ...ledger, status: 'FAILED', failureReason: result.message || 'STK push rejected' } });
-        } catch (dbErr) {
-            console.error('[STK Push] Failed to create failure Payment record:', dbErr);
-        }
-        return refusal(500, 'PAYMENT_FAILED', result.message || 'Failed to trigger M-Pesa prompt.');
+        result = await sendItemPrompt(target, amount, phoneNumber);
     } catch (err) {
         console.error('[STK Push] Error:', err);
-        await hooks.release().catch(() => undefined);
-        return refusal(500, 'INTERNAL', (err as Error).message || 'Payment initiation failed');
+        await release().catch(() => undefined);
+        return refusal(500, 'INTERNAL', 'The payment could not be started. Please try again.');
     }
+    if (!keeps.includes(result.kind)) await release();
+    return promptReply(result);
 }
 
 /**

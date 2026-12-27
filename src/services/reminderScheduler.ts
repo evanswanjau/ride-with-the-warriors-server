@@ -1,11 +1,7 @@
-import cron from 'node-cron';
-import { messagingDisabled } from '../utils/messaging.js';
 import { prisma } from '../storage/prisma.js';
 import { OLD_RIDER_COLUMNS } from './registrations/entries.js';
 import { sendEmail, sendRaffleEmail } from './emailService.js';
 import type { EmailType } from './emailLayout.js';
-import { processOutbox } from './outbox.js';
-import { reconcilePayments } from './reconciliation.js';
 import { smsService } from './smsService.js';
 import { createShortLink, getLinkForEntity } from '../utils/shortLinkService.js';
 
@@ -264,52 +260,10 @@ export async function runScheduledTasks() {
     }
 }
 
-// Initialize cron jobs
-export function initializeScheduler() {
-    // Payment reconciliation (on Vercel, Vercel Cron calls /api/cron/reconcile-payments instead).
-    cron.schedule('*/5 * * * *', async () => {
-        try {
-            await reconcilePayments({ trigger: 'cron' });
-        } catch (err) {
-            console.error('[Reconcile] run failed:', err);
-        }
-    });
-
-    // Notification outbox worker (on Vercel, Vercel Cron calls /api/cron/notifications instead).
-    // Runs even with MESSAGING_DISABLED, so queued rows end as SUPPRESSED instead of piling up.
-    cron.schedule('* * * * *', async () => {
-        try {
-            const r = await processOutbox();
-            if (r.claimed || r.reclaimed) console.log('[Outbox] worker:', JSON.stringify(r));
-        } catch (err) {
-            console.error('[Outbox] worker failed:', err);
-        }
-    });
-
-    if (messagingDisabled()) {
-        console.log('[Scheduler] MESSAGING_DISABLED: reminder cron jobs not started');
-        return;
-    }
-    console.log('[Scheduler] Initializing cron jobs...');
-
-    // Main job: payment reminders + 7d/1d event reminders at 8:00 AM daily
-    cron.schedule('0 8 * * *', async () => {
-        console.log('[Scheduler] Main cron triggered at', new Date().toISOString());
-        await runScheduledTasks();
-    });
-
-    // Early job: race-day reminder at 05:30 AM so it lands before Blitz flag off (07:00)
-    // On non-race days this is a no-op (processEventReminders finds no matching type or emails already sent)
-    cron.schedule('30 5 * * *', async () => {
-        console.log('[Scheduler] Early race-day cron triggered at', new Date().toISOString());
-        try {
-            await processEventReminders();
-        } catch (error) {
-            console.error('[Scheduler] Error in early race-day cron:', error);
-        }
-    });
-
-    console.log('[Scheduler] Cron jobs scheduled: 05:30 AM (race-day reminder), 08:00 AM (main tasks)');
+/** What services/jobs.ts runs: everything at 08:00, only the ride day message at 05:30. */
+export async function runReminders(opts: { only?: 'ride-day' } = {}) {
+    if (opts.only === 'ride-day') return processEventReminders();
+    return runScheduledTasks();
 }
 
 // Manual trigger for testing

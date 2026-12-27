@@ -78,6 +78,61 @@ export type ReconcileSummary = {
     details: ReconcileDetail[];
 };
 
+/**
+ * Asks the gateway about one payment, settles it when the answer is final, and keeps on the payment
+ * when it was asked and what was said.
+ */
+export async function askGateway(
+    p: Payment,
+    opts: { query?: StatusQuery; now?: Date; timeoutMs?: number } = {},
+): Promise<ReconcileDetail & { unsupported?: string }> {
+    const query = opts.query ?? defaultStatusQuery();
+    const ref = p.checkoutRequestId!;
+    const detail: ReconcileDetail & { unsupported?: string } = { paymentId: p.id, ref, result: 'UNKNOWN' };
+    try {
+        const answer = query(p);
+        const status = opts.timeoutMs ? await Promise.race([answer, giveUpAfter(opts.timeoutMs)]) : await answer;
+        if (status.state === 'UNSUPPORTED') return { ...detail, unsupported: status.reason };
+        detail.result = status.state;
+        if (status.state === 'PAID') {
+            detail.settle = await settlePayment({
+                ref,
+                success: true,
+                receipt: status.receipt ?? null,
+                mnoReference: status.receipt ?? null,
+                cbsReference: status.cbsReference ?? null,
+                amount: status.amount ?? null,
+                phone: status.phone ?? null,
+                source: 'reconciliation',
+                details: { source: 'reconciliation', response: status.raw ?? null },
+            });
+        } else if (status.state === 'FAILED') {
+            detail.settle = await settlePayment({
+                ref,
+                success: false,
+                reason: status.reason ?? 'Payment was not completed.',
+                details: { source: 'reconciliation', response: status.raw ?? null },
+            });
+        }
+    } catch (err) {
+        detail.result = 'ERROR';
+        detail.error = String(err instanceof Error ? err.message : err).slice(0, 300);
+    }
+    await prisma.payment.update({
+        where: { id: p.id },
+        data: {
+            lastCheckedAt: opts.now ?? new Date(),
+            checkCount: { increment: 1 },
+            lastCheckResult: detail.result === 'ERROR' ? `ERROR: ${detail.error}`.slice(0, 300) : detail.result,
+        },
+    });
+    return detail;
+}
+
+const giveUpAfter = (ms: number) => new Promise<never>((_, reject) => {
+    setTimeout(() => reject(new Error(`No answer within ${ms} ms`)), ms).unref();
+});
+
 export async function reconcilePayments(opts: {
     trigger?: string;
     limit?: number;
@@ -103,63 +158,17 @@ export async function reconcilePayments(opts: {
     });
 
     for (const p of due) {
-        const detail: ReconcileDetail = { paymentId: p.id, ref: p.checkoutRequestId!, result: 'UNKNOWN' };
-        let status: GatewayStatus | null = null;
-        try {
-            status = await query(p);
-        } catch (err) {
-            detail.result = 'ERROR';
-            detail.error = String(err instanceof Error ? err.message : err).slice(0, 300);
-        }
-
-        if (status?.state === 'UNSUPPORTED') {
+        const detail = await askGateway(p, { query, now });
+        if (detail.unsupported) {
             // Nothing can be checked (e.g. DTB_STATUS_URL not set): stop and just expire.
-            summary.skipped = status.reason;
+            summary.skipped = detail.unsupported;
             break;
         }
-
         summary.checked++;
-        if (status) detail.result = status.state;
-        try {
-            if (status?.state === 'PAID') {
-                detail.settle = await settlePayment({
-                    ref: p.checkoutRequestId!,
-                    success: true,
-                    receipt: status.receipt ?? null,
-                    mnoReference: status.receipt ?? null,
-                    cbsReference: status.cbsReference ?? null,
-                    amount: status.amount ?? null,
-                    phone: status.phone ?? null,
-                    source: 'reconciliation',
-                    details: { source: 'reconciliation', response: status.raw ?? null },
-                });
-                if (detail.settle === 'settled') summary.paid++;
-                if (detail.settle === 'flagged') summary.flagged++;
-            } else if (status?.state === 'FAILED') {
-                detail.settle = await settlePayment({
-                    ref: p.checkoutRequestId!,
-                    success: false,
-                    reason: status.reason ?? 'Payment was not completed.',
-                    details: { source: 'reconciliation', response: status.raw ?? null },
-                });
-                if (detail.settle === 'settled') summary.failed++;
-            } else if (status) {
-                summary.stillPending++;
-            }
-        } catch (err) {
-            detail.result = 'ERROR';
-            detail.error = String(err instanceof Error ? err.message : err).slice(0, 300);
-        }
+        if (detail.settle === 'settled') summary[detail.result === 'PAID' ? 'paid' : 'failed']++;
+        if (detail.settle === 'flagged') summary.flagged++;
+        if (detail.result === 'PENDING' || detail.result === 'UNKNOWN') summary.stillPending++;
         if (detail.result === 'ERROR') summary.errors++;
-
-        await prisma.payment.update({
-            where: { id: p.id },
-            data: {
-                lastCheckedAt: now,
-                checkCount: { increment: 1 },
-                lastCheckResult: detail.result === 'ERROR' ? `ERROR: ${detail.error}`.slice(0, 300) : detail.result,
-            },
-        });
         summary.details.push(detail);
     }
 

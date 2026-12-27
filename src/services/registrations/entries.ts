@@ -156,11 +156,7 @@ export function entryRiders(entryId: string, client: Pick<Tx, 'registration'> = 
     });
 }
 
-/** What the entry costs in whole KES: the price quoted (with a bike), else its riders' total. */
-export function amountDue(entry: { pricing: Prisma.JsonValue; totalAmount: number }): number {
-    const quoted = (entry.pricing as { totalAmount?: number } | null)?.totalAmount;
-    return Math.round(Number(quoted ?? entry.totalAmount ?? 0));
-}
+export { amountDue } from './amounts.js';
 
 /** The code shown as groupId in API responses (Registration.groupId of the entry's rows). */
 export function entryCodeOf(entry: { id: string; legacyGroupId: string | null }, rowId: string): string {

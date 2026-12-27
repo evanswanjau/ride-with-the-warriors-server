@@ -24,12 +24,20 @@ describe('event windows', () => {
         expect(windowOpen(at('2027-02-01T00:00:00Z'), at('2027-03-01T10:00:01Z'), now)).toBe(true);
     });
 
-    const open2027 = { ...FALLBACK_EVENT, year: 2027, registrationOpensAt: at('2027-02-01T00:00:00Z'), registrationClosesAt: null };
+    const open2027 = { ...FALLBACK_EVENT, year: 2027, date: at('2027-07-04T00:00:00Z'), registrationOpensAt: at('2027-02-01T00:00:00Z'), registrationClosesAt: null };
 
     it('registration follows the event row', () => {
         expect(registrationOpen(open2027, now, { APP_ENV: 'uat' })).toBe(true);
         expect(registrationOpen(FALLBACK_EVENT, now, { APP_ENV: 'uat' })).toBe(false);
         expect(raffleOpen(open2027, now, { APP_ENV: 'uat' })).toBe(false);
+    });
+
+    it('closes by itself once the ride day is over', () => {
+        const open = { ...open2027, raffleOpensAt: at('2027-02-01T00:00:00Z'), raffleClosesAt: null };
+        for (const isOpen of [registrationOpen, raffleOpen]) {
+            expect(isOpen(open, at('2027-07-04T12:00:00Z'), { APP_ENV: 'uat' })).toBe(true);
+            expect(isOpen(open, at('2027-07-05T00:00:00Z'), { APP_ENV: 'uat' })).toBe(false);
+        }
     });
 
     it('the env flags force it open locally and in tests only', () => {

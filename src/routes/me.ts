@@ -10,8 +10,7 @@ import { writeAccountAudit } from '../middleware/adminAudit.js';
 import { publicAccount } from '../services/accountService.js';
 import { buildQuote, type PricingResult } from '../services/pricing.js';
 import { requireUser, UserRequest } from '../middleware/userAuth.js';
-import { paymentGateway } from '../services/paymentGateway.js';
-import { beginAttempt, recordAttempt } from '../services/payments.js';
+import { promptReply, sendItemPrompt } from '../services/prompt.js';
 import { BIKES_SOLD_OUT, bikesLeft, eventForYear } from '../services/events.js';
 import { syncRiderModel } from '../services/backfills/riderModel.js';
 import { amountDue, entryCodeOf, getRider, OLD_RIDER_COLUMNS, PAID_STATUSES } from '../services/registrations/entries.js';
@@ -210,24 +209,9 @@ meRouter.post('/bike-hire/:id/pay', async (req: UserRequest, res, next) => {
             return res.status(400).json({ error: { code: 'PAY_WITH_REGISTRATION', message: 'Pay for the registration; the bike is included.' } });
         }
 
-        if (process.env.PAYMENT_MODE === 'simulate') {
-            const simRef = `SIM-${Date.now()}`;
-            await prisma.bikeHire.update({ where: { id: bikeHire.id }, data: { status: 'PAID', checkoutRequestId: simRef } });
-            await prisma.payment.create({ data: { purpose: 'BIKE_HIRE', bikeHireId: bikeHire.id, registrationId: bikeHire.registrationId, checkoutRequestId: simRef, phone: phoneNumber, amount: bikeHire.amount, status: 'PAID', mpesaReceiptNumber: simRef } });
-            return res.json({ success: true, transactionReference: simRef, message: 'Payment simulated successfully.' });
-        }
-
         const target = { purpose: 'BIKE_HIRE' as const, bikeHireId: bikeHire.id, registrationId: bikeHire.registrationId };
-        if (await beginAttempt(target) === 'busy') {
-            return res.status(409).json({ error: { code: 'PAYMENT_IN_PROGRESS', message: 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.' } });
-        }
-        const result = await paymentGateway.initiateStkPush({ registrationId: bikeHire.registrationId, amount: bikeHire.amount, phoneNumber });
-        if (!result.success || !result.transactionReference) {
-            return res.status(502).json({ error: { code: 'PAYMENT_FAILED', message: result.message || 'Failed to trigger M-Pesa prompt.' } });
-        }
-        await prisma.bikeHire.update({ where: { id: bikeHire.id }, data: { checkoutRequestId: result.transactionReference } });
-        await recordAttempt(target, result.transactionReference, bikeHire.amount, phoneNumber);
-        res.json({ success: true, transactionReference: result.transactionReference, message: result.message });
+        const reply = promptReply(await sendItemPrompt(target, bikeHire.amount, String(phoneNumber)), 502);
+        res.status(reply.status).json(reply.body);
     } catch (err) {
         next(err);
     }

@@ -89,6 +89,7 @@ vi.mock('../../../storage/prisma.js', () => ({
         // No Event rows: the 2026 fallback (bike hire 1500) applies.
         event: {
             findFirst: vi.fn().mockResolvedValue(null),
+            findMany: vi.fn().mockResolvedValue([]),
         },
     },
 }));

@@ -1,8 +1,7 @@
 import { Router } from 'express';
 import { prisma } from '../storage/prisma.js';
-import { paymentGateway } from '../services/paymentGateway.js';
 import { optionalUser, UserRequest } from '../middleware/userAuth.js';
-import { beginAttempt, recordAttempt } from '../services/payments.js';
+import { promptReply, sendItemPrompt } from '../services/prompt.js';
 import { ownerToken, checkOwnerToken } from '../utils/ownerToken.js';
 import { currentEvent } from '../services/events.js';
 import { donationLimiter } from '../middleware/rateLimit.js';
@@ -84,45 +83,8 @@ donationsRouter.post('/pay/stk-push', donationLimiter, optionalUser, async (req:
             return res.status(400).json({ error: { code: 'ALREADY_PAID', message: 'This donation is already paid. Thank you!' } });
         }
 
-        // ── SIMULATION MODE ──────────────────────────────────────────────────────────
-        if (process.env.PAYMENT_MODE === 'simulate') {
-            console.log(`[Donation STK SIM] Simulating donation ${donationId} — KES ${donation.amount}`);
-            await new Promise(r => setTimeout(r, 800));
-            const simRef = `SIM-${Date.now()}`;
-            await prisma.donation.update({
-                where: { id: donationId },
-                data: { status: 'PAID', checkoutRequestId: simRef, mpesaCode: simRef },
-            });
-            return res.json({ success: true, transactionReference: simRef, message: 'Payment simulated successfully.' });
-        }
-        // ─────────────────────────────────────────────────────────────────────────────
-
-        const target = { purpose: 'DONATION' as const, donationId };
-        if (await beginAttempt(target) === 'busy') {
-            return res.status(409).json({ error: { code: 'PAYMENT_IN_PROGRESS', message: 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.' } });
-        }
-
-        const result = await paymentGateway.initiateStkPush({
-            registrationId: donationId,
-            amount: donation.amount,
-            phoneNumber,
-            callbackUrl: `${process.env.APP_URL || process.env.BASE_URL}/api/dtb/stkpush`,
-        });
-
-        if (result.success && result.transactionReference) {
-            const ref = result.transactionReference;
-            await recordAttempt(target, ref, donation.amount, phoneNumber);
-            return res.json({
-                success: true,
-                transactionReference: ref,
-                message: result.message || 'M-Pesa prompt sent to your phone.',
-            });
-        } else {
-            console.error('[Donation STK Push] Failed:', result);
-            return res.status(500).json({
-                error: { code: 'PAYMENT_FAILED', message: result.message || 'Failed to trigger M-Pesa prompt.' },
-            });
-        }
+        const reply = promptReply(await sendItemPrompt({ purpose: 'DONATION', donationId: donation.id }, donation.amount, String(phoneNumber)));
+        return res.status(reply.status).json(reply.body);
     } catch (err) {
         console.error('[Donation STK Push] Error:', err);
         return res.status(500).json({ error: { code: 'INTERNAL', message: 'Payment initiation failed. Please try again.' } });
