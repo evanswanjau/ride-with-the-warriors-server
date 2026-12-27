@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import type { Prisma } from '../../generated/client/index.js';
-import { requireAdmin } from '../../middleware/auth.js';
+import { requireAdmin, requireRole } from '../../middleware/auth.js';
 import { prisma } from '../../storage/prisma.js';
 import { pageOf } from '../../services/adminFilters.js';
 import { referralList, referralsForExport } from '../../services/adminReferrals.js';
@@ -111,7 +111,7 @@ adminReferralsRouter.delete('/:id', async (req, res) => {
 });
 
 // ─── GET /export — CSV of the list, then the tickets bought with its codes ────
-adminReferralsRouter.get('/export', async (req, res) => {
+adminReferralsRouter.get('/export', requireRole('admin'), async (req, res) => {
   try {
     const { referrals, tickets } = await referralsForExport(req.query);
     const csv = [

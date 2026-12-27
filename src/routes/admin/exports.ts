@@ -7,16 +7,17 @@
  *   GET /api/v1/admin/exports/payments.csv?year=2026
  *   GET /api/v1/admin/exports/feedback.csv?year=2026
  *   GET /api/v1/admin/exports/notify.csv?year=2026      people who asked to be told when registration opens
+ *   GET /api/v1/admin/exports/waitlist.csv?year=2026
  *   GET /api/v1/admin/exports/enquiries.csv             contact form messages
  *
  * Every year when ?year is missing. Each file takes the same search and filters as its page
  * (services/registrations/adminList.ts, adminRaffle.ts, adminDonations.ts, adminPayments.ts, adminFeedback.ts).
- * Any admin role (viewer included) may export.
+ * Viewers may not export; every download is in the admin audit log (middleware/adminAudit.ts).
  */
 import { Router, type Response } from 'express';
 import { prisma } from '../../storage/prisma.js';
-import { requireAdmin } from '../../middleware/auth.js';
-import { yearParam } from '../../services/events.js';
+import { requireAdmin, requireRole } from '../../middleware/auth.js';
+import { currentEvent, yearParam } from '../../services/events.js';
 import { toCsv, type CsvValue } from '../../utils/csv.js';
 import { donationsForExport } from '../../services/adminDonations.js';
 import { enquiriesForExport } from '../../services/enquiries.js';
@@ -24,10 +25,11 @@ import { feedbackForExport } from '../../services/adminFeedback.js';
 import { paymentsForExport } from '../../services/adminPayments.js';
 import { ticketsForExport } from '../../services/adminRaffle.js';
 import { registrationOrder, registrationWhere } from '../../services/registrations/adminList.js';
+import { listWaitlist } from '../../services/registrations/waitlist.js';
 import { entryCodeOf } from '../../services/registrations/entries.js';
 
 export const adminExportsRouter = Router();
-adminExportsRouter.use(requireAdmin);
+adminExportsRouter.use(requireAdmin, requireRole('admin'));
 
 function send(res: Response, name: string, year: number | undefined, header: string[], rows: CsvValue[][]) {
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -120,6 +122,17 @@ adminExportsRouter.get('/enquiries.csv', async (req, res, next) => {
         const messages = await enquiriesForExport(req.query);
         send(res, 'enquiries', undefined, ['id', 'name', 'email', 'phone', 'subject', 'message', 'createdAt', 'doneAt', 'doneBy'],
             messages.map(m => [m.id, m.name, m.email, m.phone, m.subject, m.message, m.createdAt, m.doneAt, m.doneBy]));
+    } catch (err) {
+        next(err);
+    }
+});
+
+adminExportsRouter.get('/waitlist.csv', async (req, res, next) => {
+    try {
+        const year = yearParam(req.query.year) ?? (await currentEvent()).year;
+        const waiting = await listWaitlist(year);
+        send(res, 'waitlist', year, ['position', 'firstName', 'lastName', 'phone', 'email', 'riders', 'circuit', 'type', 'teamName', 'joinedAt'],
+            waiting.map(w => [w.position, w.contact?.firstName, w.contact?.lastName, w.contact?.phone, w.contact?.email, w.riders, w.circuitId, w.type, w.teamName, w.joinedAt]));
     } catch (err) {
         next(err);
     }

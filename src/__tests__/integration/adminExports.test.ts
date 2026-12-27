@@ -19,7 +19,7 @@ describe('csv', () => {
         expect(csvCell('+254700')).toBe(`"'+254700"`);
         expect(csvCell(-5)).toBe('"-5"');
         expect(csvCell(null)).toBe('""');
-        expect(csvCell(new Date('2026-07-05T00:00:00Z'))).toBe('"2026-07-05T00:00:00.000Z"');
+        expect(csvCell(new Date('2026-07-05T00:00:00Z'))).toBe('"2026-07-05 03:00:00"');
         expect(toCsv(['a', 'b'], [[1, 'x']])).toBe('"a","b"\r\n"1","x"\r\n');
     });
 });
@@ -60,7 +60,7 @@ describe.skipIf(!hasDb)('Admin exports', () => {
         });
         await prisma.raffleTicket.create({ data: { id: randomUUID(), firstName: 'T', lastName: 'K', email: 't@example.com', ticketNumber: 'AA001', status: 'PAID' } });
         await prisma.donation.create({ data: { amount: 750, name: '=cmd', status: 'PAID' } });
-        const viewer = await adminWith('viewer');
+        const viewer = await adminWith('admin');
 
         const regs = await request.get('/api/v1/admin/exports/registrations.csv?year=2026').set(viewer);
         expect(regs.status).toBe(200);

@@ -5,7 +5,7 @@ import { prisma } from '../../storage/prisma.js';
 import { requireAdmin, AuthenticatedRequest } from '../../middleware/auth.js';
 import { adminLoginLimiter } from '../../middleware/rateLimit.js';
 import { writeAudit } from '../../middleware/adminAudit.js';
-import { AdminAccountError, acceptInvite, describeInvite } from '../../services/adminAccounts.js';
+import { AdminAccountError, acceptInvite, changePassword, describeInvite, forgotPassword } from '../../services/adminAccounts.js';
 
 export const authRouter = Router();
 
@@ -85,7 +85,7 @@ authRouter.get('/me', requireAdmin, (req: AuthenticatedRequest, res) => {
     res.json({ admin: req.admin });
 });
 
-// Invite links (no session yet): see services/adminAccounts.ts.
+// Links to set a password: an invite or a reset (no session yet): see services/adminAccounts.ts.
 const inviteError = (res: import('express').Response, err: unknown) => {
     if (err instanceof AdminAccountError) return res.status(err.status).json({ error: { code: err.code, message: err.message } });
     console.error('Invite error:', err);
@@ -110,6 +110,28 @@ authRouter.post('/invite/:token', adminLoginLimiter, async (req, res) => {
         // The audit middleware skips the auth routes, so this one is written here.
         await writeAudit({ adminId: admin.id, adminEmail: admin.email, action: 'POST /api/v1/admin/auth/invite/:token', entityId: admin.id, status: 201, ip: req.ip ?? null, details: { role: admin.role } });
         res.status(201).json({ token, admin });
+    } catch (err) {
+        inviteError(res, err);
+    }
+});
+
+// Emails a link to set a new password. The answer is the same whether or not the email is an admin's.
+authRouter.post('/forgot', adminLoginLimiter, async (req, res) => {
+    try {
+        await forgotPassword(String(req.body?.email ?? ''));
+        res.json({ ok: true, message: 'If that email belongs to an admin, a link to set a new password is on its way.' });
+    } catch (err) {
+        inviteError(res, err);
+    }
+});
+
+// An admin changes their own password.
+authRouter.post('/password', requireAdmin, adminLoginLimiter, async (req: AuthenticatedRequest, res) => {
+    try {
+        const { current, password } = req.body ?? {};
+        await changePassword(req.admin!.id, String(current ?? ''), String(password ?? ''), req.headers.authorization?.replace('Bearer ', '') ?? '');
+        await writeAudit({ adminId: req.admin!.id, adminEmail: req.admin!.email, action: 'POST /api/v1/admin/auth/password', entityId: req.admin!.id, status: 200, ip: req.ip ?? null });
+        res.json({ ok: true });
     } catch (err) {
         inviteError(res, err);
     }

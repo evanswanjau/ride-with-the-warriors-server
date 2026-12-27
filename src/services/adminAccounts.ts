@@ -4,6 +4,8 @@
  *
  * Rules:
  *   - An invite link is valid once, for 48 hours; only the token's SHA-256 is stored.
+ *   - A forgotten password is set again with the same kind of link, valid for 2 hours; setting it
+ *     ends every open session.
  *   - Admins are never deleted, only disabled (audit rows stay readable). Disabling removes
  *     every session at once.
  *   - The last active super admin can be neither demoted nor disabled.
@@ -17,6 +19,8 @@ import { C, EMAIL_FROM, WEBSITE_URL, escapeHtml, getEmailTemplate, renderButton 
 
 export const ADMIN_ROLES: readonly AdminRole[] = ['viewer', 'admin', 'super_admin'];
 export const INVITE_TTL_MS = 48 * 3600_000;
+const RESET_TTL_MS = 2 * 3600_000;
+const RESETS_AN_HOUR = 5;
 export const MIN_PASSWORD_LENGTH = 10;
 const BCRYPT_ROUNDS = 12;
 
@@ -35,7 +39,7 @@ export async function listAdmins(now = new Date()) {
     const [admins, invites] = await Promise.all([
         prisma.admin.findMany({ select: adminFields, orderBy: [{ disabledAt: { sort: 'asc', nulls: 'first' } }, { name: 'asc' }] }),
         prisma.adminInvite.findMany({
-            where: { acceptedAt: null, revokedAt: null, expiresAt: { gt: now } },
+            where: { adminId: null, acceptedAt: null, revokedAt: null, expiresAt: { gt: now } },
             select: { id: true, email: true, name: true, role: true, expiresAt: true, createdAt: true },
             orderBy: { createdAt: 'desc' },
             take: 200,
@@ -103,32 +107,91 @@ export async function revokeInvite(id: string, now = new Date()) {
 async function validInvite(token: string, now: Date) {
     const invite = await prisma.adminInvite.findUnique({ where: { tokenHash: hashToken(token) } });
     if (!invite || invite.acceptedAt || invite.revokedAt || invite.expiresAt <= now) {
-        throw new AdminAccountError(410, 'INVITE_INVALID', 'This invite link has expired or was already used. Ask a super admin for a new one.');
+        throw new AdminAccountError(410, 'INVITE_INVALID', 'This link has expired or was already used. Ask for a new one.');
+    }
+    if (invite.adminId) {
+        const admin = await prisma.admin.findUnique({ where: { id: invite.adminId }, select: { disabledAt: true } });
+        if (!admin || admin.disabledAt) throw new AdminAccountError(410, 'INVITE_INVALID', 'This admin account is disabled. Ask a super admin to enable it.');
     }
     return invite;
 }
 
 /** What the "set your password" page shows. */
 export async function describeInvite(token: string, now = new Date()) {
-    const { email, name, role, expiresAt } = await validInvite(token, now);
-    return { email, name, role, expiresAt };
+    const { email, name, role, expiresAt, adminId } = await validInvite(token, now);
+    return { email, name, role, expiresAt, reset: adminId !== null };
 }
 
-/** The invitee sets a password: creates the admin and marks the invite used. */
-export async function acceptInvite(token: string, password: string, now = new Date()) {
+/** Emails an admin a link to set a new password. Quietly does nothing past RESETS_AN_HOUR. */
+async function sendResetLink(admin: { id: string; email: string; name: string; role: string }, now: Date) {
+    const recent = await prisma.adminInvite.count({ where: { adminId: admin.id, createdAt: { gt: new Date(now.getTime() - 3600_000) } } });
+    if (recent >= RESETS_AN_HOUR) return;
+    const token = randomBytes(32).toString('base64url');
+    await prisma.$transaction([
+        prisma.adminInvite.updateMany({ where: { adminId: admin.id, acceptedAt: null, revokedAt: null }, data: { revokedAt: now } }),
+        prisma.adminInvite.create({ data: { adminId: admin.id, email: admin.email, name: admin.name, role: admin.role, tokenHash: hashToken(token), expiresAt: new Date(now.getTime() + RESET_TTL_MS) } }),
+    ]);
+    const url = inviteUrl(token);
+    const text = `Hi ${admin.name}, set a new password for the Ride With The Warriors admin with this link. It works once, for 2 hours. If you did not ask for it, ignore this email: your password stays the same.`;
+    await enqueue({
+        channel: 'EMAIL', recipient: admin.email, template: 'email:admin-reset',
+        payload: serializeMail({
+            from: EMAIL_FROM, to: admin.email, subject: 'Set a new admin password', text: `${text}\n\n${url}`,
+            html: getEmailTemplate(`<p style="margin: 0 0 18px; font-size: 15px; line-height: 1.6; color: ${C.textMain};">${escapeHtml(text)}</p>${renderButton(url, 'Set a new password')}`, 'New password', 'Set a new admin password'),
+        }),
+    });
+}
+
+/** "I forgot my password". Says nothing about whether the email is an admin's. */
+export async function forgotPassword(email: string, now = new Date()) {
+    const admin = await prisma.admin.findUnique({ where: { email: email.trim().toLowerCase() } });
+    if (admin && !admin.disabledAt) await sendResetLink(admin, now);
+}
+
+/** A super admin sends another admin the link. */
+export async function resetPasswordOf(id: string, now = new Date()) {
+    const admin = await prisma.admin.findUnique({ where: { id } });
+    if (!admin) throw new AdminAccountError(404, 'NOT_FOUND', 'Admin not found.');
+    if (admin.disabledAt) throw new AdminAccountError(409, 'ADMIN_DISABLED', 'This admin is disabled. Enable them first.');
+    await sendResetLink(admin, now);
+}
+
+function checkPassword(password: string) {
     if (password.length < MIN_PASSWORD_LENGTH) {
         throw new AdminAccountError(400, 'VALIDATION', `Use at least ${MIN_PASSWORD_LENGTH} characters for the password.`);
     }
+}
+
+/** An admin changes their own password. Every other session of theirs ends. */
+export async function changePassword(adminId: string, current: string, password: string, keepToken: string) {
+    checkPassword(password);
+    const admin = await prisma.admin.findUniqueOrThrow({ where: { id: adminId } });
+    if (!(await bcrypt.compare(current, admin.passwordHash))) throw new AdminAccountError(400, 'WRONG_PASSWORD', 'Your current password is not right.');
+    const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+    await prisma.$transaction([
+        prisma.admin.update({ where: { id: adminId }, data: { passwordHash } }),
+        prisma.adminSession.deleteMany({ where: { adminId, token: { not: keepToken } } }),
+    ]);
+}
+
+/** The link's owner sets a password: creates the admin (or replaces a forgotten one) and marks the link used. */
+export async function acceptInvite(token: string, password: string, now = new Date()) {
+    checkPassword(password);
     const invite = await validInvite(token, now);
     const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
     return prisma.$transaction(async (tx) => {
         // Marking it used first makes a second click of the same link fail.
         const { count } = await tx.adminInvite.updateMany({ where: { id: invite.id, acceptedAt: null, revokedAt: null }, data: { acceptedAt: now } });
         if (!count) throw new AdminAccountError(410, 'INVITE_INVALID', 'This invite link was already used.');
+        const fields = { id: true, email: true, name: true, role: true } as const;
+        if (invite.adminId) {
+            await tx.adminSession.deleteMany({ where: { adminId: invite.adminId } });
+            return tx.admin.update({ where: { id: invite.adminId }, data: { passwordHash }, select: fields });
+        }
         if (await tx.admin.findUnique({ where: { email: invite.email } })) {
             throw new AdminAccountError(409, 'ADMIN_EXISTS', 'There is already an admin with this email.');
         }
-        return tx.admin.create({ data: { email: invite.email, name: invite.name, role: invite.role, passwordHash }, select: { id: true, email: true, name: true, role: true } });
+        return tx.admin.create({ data: { email: invite.email, name: invite.name, role: invite.role, passwordHash }, select: fields });
     });
 }
 

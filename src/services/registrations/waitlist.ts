@@ -40,24 +40,26 @@ export async function leaveWaitlist(accountId: string, event: EventRow) {
     return draft.id;
 }
 
-/**
- * For the admin: the waiting entries of a year in queue order, with who to contact. Pages of
- * at most 100 (pass the last row's id as `after`).
- */
-export async function listWaitlist(eventYear: number, opts: { take?: number; after?: string } = {}) {
-    const take = Math.min(opts.take ?? 50, 100);
+/** For the admin: the waiting entries of a year in queue order, with who to contact. */
+export async function listWaitlist(eventYear: number, { skip = 0, take }: { skip?: number; take?: number } = {}) {
     const rows = await prisma.waitlistEntry.findMany({
         where: { eventYear, status: 'WAITING' },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        skip,
         take,
-        ...(opts.after ? { cursor: { id: opts.after }, skip: 1 } : {}),
         select: {
             id: true, entryId: true, riders: true, createdAt: true,
             entry: { select: { legacyGroupId: true, circuitId: true, type: true, teamName: true, account: { select: { firstName: true, lastName: true, phone: true, email: true } } } },
         },
     });
-    return rows.map(r => ({
-        id: r.id, entryId: r.entryId, code: r.entry.legacyGroupId, riders: r.riders, joinedAt: r.createdAt,
+    return rows.map((r, i) => ({
+        id: r.id, position: skip + i + 1, entryId: r.entryId, code: r.entry.legacyGroupId, riders: r.riders, joinedAt: r.createdAt,
         circuitId: r.entry.circuitId, type: r.entry.type, teamName: r.entry.teamName, contact: r.entry.account,
     }));
+}
+
+/** How many entries and riders are waiting. */
+export async function waitlistTotals(eventYear: number) {
+    const t = await prisma.waitlistEntry.aggregate({ where: { eventYear, status: 'WAITING' }, _count: { _all: true }, _sum: { riders: true } });
+    return { entries: t._count._all, riders: t._sum.riders ?? 0 };
 }

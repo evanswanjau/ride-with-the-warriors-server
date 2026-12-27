@@ -5,6 +5,7 @@
  *   POST   /api/v1/admin/admins/invites         { email, name, role } → emails a one-time link
  *   DELETE /api/v1/admin/admins/invites/:id     withdraws an invite
  *   PATCH  /api/v1/admin/admins/:id             { role?, disabled? }
+ *   POST   /api/v1/admin/admins/:id/reset-link  emails that admin a link to set a new password
  *
  * The invitee accepts on /api/v1/admin/auth/invite/:token (auth.ts). Every change here is
  * written to the admin audit log by auditAdminChanges.
@@ -13,7 +14,7 @@ import { Router, type NextFunction, type Response } from 'express';
 import { z } from 'zod';
 import { requireAdmin, requireRole, type AuthenticatedRequest } from '../../middleware/auth.js';
 import { zodToApiError } from '../../validation/zodError.js';
-import { ADMIN_ROLES, AdminAccountError, inviteAdmin, listAdmins, revokeInvite, updateAdmin } from '../../services/adminAccounts.js';
+import { ADMIN_ROLES, AdminAccountError, inviteAdmin, listAdmins, resetPasswordOf, revokeInvite, updateAdmin } from '../../services/adminAccounts.js';
 
 export const adminAdminsRouter = Router();
 adminAdminsRouter.use(requireAdmin, requireRole('super_admin'));
@@ -66,6 +67,15 @@ adminAdminsRouter.patch('/:id', async (req, res, next) => {
         const parsed = updateSchema.safeParse(req.body ?? {});
         if (!parsed.success) return res.status(400).json(zodToApiError(parsed.error));
         res.json({ admin: await updateAdmin(req.params.id, parsed.data) });
+    } catch (err) {
+        fail(res, next, err);
+    }
+});
+
+adminAdminsRouter.post('/:id/reset-link', async (req, res, next) => {
+    try {
+        await resetPasswordOf(req.params.id);
+        res.json({ ok: true });
     } catch (err) {
         fail(res, next, err);
     }

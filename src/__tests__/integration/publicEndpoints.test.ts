@@ -174,9 +174,9 @@ describe.skipIf(!hasDb)('public endpoints', () => {
         beforeEach(() => { process.env.RATE_LIMITS_FORCE = 'true'; });
         afterEach(() => { delete process.env.RATE_LIMITS_FORCE; });
 
-        it('the contact form allows 5 messages per hour from one IP', async () => {
+        it('the contact form allows 30 messages per hour from one IP', async () => {
             const ip = { 'X-Forwarded-For': '203.0.113.50' };
-            for (let i = 0; i < 5; i++) expect((await request.post('/api/v1/enquiry').set(ip).send(enquiry)).status).toBe(200);
+            for (let i = 0; i < 30; i++) expect((await request.post('/api/v1/enquiry').set(ip).send(enquiry)).status).toBe(200);
             const blocked = await request.post('/api/v1/enquiry').set(ip).send(enquiry);
             expect(blocked.status).toBe(429);
             expect(blocked.body.error.code).toBe('TOO_MANY_REQUESTS');

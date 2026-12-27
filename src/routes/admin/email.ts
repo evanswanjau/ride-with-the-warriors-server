@@ -2,10 +2,11 @@ import { randomUUID } from 'crypto';
 import { Router } from 'express';
 import { requireAdmin, requireRole } from '../../middleware/auth.js';
 import { prisma } from '../../storage/prisma.js';
-import { sendConfirmationEmail, verifyEmailConnection, sendEmail } from '../../services/emailService.js';
+import { verifyEmailConnection, sendEmail } from '../../services/emailService.js';
 import { getTemplatePreview } from '../../services/emailTemplates.js';
 import { mailEvent, type EmailType } from '../../services/emailLayout.js';
 import { runReminders } from '../../services/reminderScheduler.js';
+import { PAID_STATUSES } from '../../services/registrations/entries.js';
 import { smsService } from '../../services/smsService.js';
 import { GROUPS, MODES, planMessage, sendPlan, type BulkRequest, type Group, type Mode } from '../../services/bulkMessages.js';
 
@@ -80,45 +81,6 @@ emailRouter.get('/sms-balance', async (_req, res) => {
     }
 });
 
-// Send test confirmation email to a specific registration
-emailRouter.post('/send-confirmation/:registrationId', async (req, res) => {
-    try {
-        const { registrationId } = req.params;
-
-        const registration = await prisma.registration.findUnique({
-            where: { id: registrationId },
-        });
-
-        if (!registration) {
-            return res.status(404).json({ ok: false, error: 'Registration not found' });
-        }
-
-        if (!registration.email) {
-            return res.status(400).json({ ok: false, error: 'Registration has no email' });
-        }
-
-        const sent = await sendConfirmationEmail({
-            id: registration.id,
-            eventYear: registration.eventYear,
-            bibNumber: registration.bibNumber,
-            firstName: registration.firstName,
-            lastName: registration.lastName,
-            email: registration.email,
-            circuitId: registration.circuitId,
-            totalAmount: registration.totalAmount,
-            status: registration.status,
-            category: registration.category || undefined,
-        });
-
-        res.json({ ok: sent, message: sent ? 'Email queued' : 'Failed to queue email' });
-    } catch (error) {
-        res.status(500).json({
-            ok: false,
-            error: error instanceof Error ? error.message : 'Unknown error'
-        });
-    }
-});
-
 // Get email logs
 emailRouter.get('/logs', async (req, res) => {
     try {
@@ -166,6 +128,10 @@ emailRouter.post('/resend/:registrationId', async (req, res) => {
 
         if (!registration.email) {
             return res.status(400).json({ ok: false, error: 'Registration has no email address' });
+        }
+
+        if (!PAID_STATUSES.includes(registration.status)) {
+            return res.status(409).json({ ok: false, error: 'This rider has not paid, so there is nothing to confirm yet' });
         }
 
         // Delete any existing log so sendEmail won't skip it

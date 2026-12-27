@@ -4,7 +4,7 @@
  * - 6-digit codes, valid for 10 minutes, max 5 wrong attempts per code.
  * - Only a peppered SHA-256 hash is stored; codes are never logged
  *   (SmsLog stores a placeholder instead of the message).
- * - At most 3 codes per destination per 10 minutes.
+ * - At most 8 codes per destination per 10 minutes.
  * - OTP_DEV_ECHO=true (ignored in production) returns the code in the API
  *   response so the flow can be tested without sending anything.
  */
@@ -20,7 +20,7 @@ export type OtpPurpose = 'LOGIN' | 'SIGNUP' | 'ADD_CONTACT' | 'CHANGE_CONTACT';
 const CODE_TTL_MS = 10 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
 const SEND_WINDOW_MS = 10 * 60 * 1000;
-const MAX_SENDS_PER_WINDOW = 3;
+const MAX_SENDS_PER_WINDOW = 8;
 
 export class OtpError extends Error {
     constructor(public code: 'TOO_MANY_CODES' | 'INVALID_CODE' | 'CODE_EXPIRED' | 'TOO_MANY_ATTEMPTS' | 'SEND_FAILED', message: string) {
@@ -86,12 +86,13 @@ export async function verifyOtp(id: Identifier, code: string): Promise<{ purpose
     });
     if (!otp) throw new OtpError('INVALID_CODE', 'That code is not valid. Request a new one.');
     if (otp.expiresAt < new Date()) throw new OtpError('CODE_EXPIRED', 'That code has expired. Request a new one.');
-    if (otp.attempts >= MAX_ATTEMPTS) throw new OtpError('TOO_MANY_ATTEMPTS', 'Too many wrong attempts. Request a new code.');
+    // Every guess is counted before it is checked, so guesses sent together cannot slip through.
+    const counted = await prisma.otpCode.updateMany({ where: { id: otp.id, attempts: { lt: MAX_ATTEMPTS } }, data: { attempts: { increment: 1 } } });
+    if (counted.count === 0) throw new OtpError('TOO_MANY_ATTEMPTS', 'Too many wrong attempts. Request a new code.');
 
     const expected = Buffer.from(otp.codeHash, 'hex');
     const actual = Buffer.from(hashCode(id.value, String(code).trim()), 'hex');
     if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
-        await prisma.otpCode.update({ where: { id: otp.id }, data: { attempts: { increment: 1 } } });
         throw new OtpError('INVALID_CODE', 'That code is not correct.');
     }
 

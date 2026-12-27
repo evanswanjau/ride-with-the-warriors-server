@@ -37,16 +37,16 @@ feedbackRouter.post('/', publicFormLimiter, async (req, res, next) => {
         });
 
         if (data.notifyEmail) {
+            const eventYear = await notifyEventYear();
             await prisma.notifyInterest.upsert({
                 where: { email: data.notifyEmail.trim().toLowerCase() },
-                update: { firstName: firstName ?? undefined },
+                update: { firstName: firstName ?? undefined, eventYear },
                 create: {
                     email: data.notifyEmail.trim().toLowerCase(),
                     firstName,
-                    eventYear: await notifyEventYear(),
+                    eventYear,
                 },
             });
-            console.log(`[feedback] 2027 notify captured: ${data.notifyEmail}`);
         }
 
         console.log(`[feedback] captured: ${data.role} rated ${data.rating}/5 (id: ${result.id})`);

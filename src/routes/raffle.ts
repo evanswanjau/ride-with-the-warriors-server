@@ -4,6 +4,7 @@ import { prisma } from '../storage/prisma.js';
 import { promptReply, sendItemPrompt } from '../services/prompt.js';
 import { raffleRateLimiter } from '../middleware/rateLimit.js';
 import { requireUser, UserRequest } from '../middleware/userAuth.js';
+import { removeUnpaidTickets } from '../services/raffleBuyers.js';
 import { currentEvent, eventForYear, raffleOpen } from '../services/events.js';
 
 const MAX_TICKETS_PER_PURCHASE = 20;
@@ -54,15 +55,10 @@ raffleRouter.post('/', requireUser, raffleRateLimiter, async (req: UserRequest, 
       });
     }
 
-    // Validate referral code if provided
-    const validatedRefCode = referralCode ? referralCode.toUpperCase().trim() : null;
-    if (validatedRefCode) {
-      const referral = await prisma.referral.findUnique({ where: { code: validatedRefCode } });
-      if (!referral || !referral.isActive) {
-        console.log(`[Raffle] Invalid referral code: ${validatedRefCode}`);
-        // Don't block — just ignore the invalid code
-      }
-    }
+    // Only a code that exists and is switched on is kept; anything else is ignored, never a reason to refuse.
+    const typedCode = typeof referralCode === 'string' ? referralCode.toUpperCase().trim() : '';
+    const referral = typedCode ? await prisma.referral.findUnique({ where: { code: typedCode } }) : null;
+    const validatedRefCode = referral?.isActive ? referral.code : null;
 
     const numTickets = parseInt(String(quantity), 10);
     if (!Number.isInteger(numTickets) || numTickets < 1 || numTickets > MAX_TICKETS_PER_PURCHASE) {
@@ -78,7 +74,7 @@ raffleRouter.post('/', requireUser, raffleRateLimiter, async (req: UserRequest, 
       return res.status(400).json({
         error: {
           code: 'UNPAID_TICKETS',
-          message: `You have ${unpaidCount} unpaid ticket(s). Please pay for your existing tickets before purchasing new ones.`,
+          message: `You have ${unpaidCount} unpaid ticket(s). Pay for them or remove them before buying more.`,
           email: email.trim().toLowerCase(),
         },
       });
@@ -102,7 +98,7 @@ raffleRouter.post('/', requireUser, raffleRateLimiter, async (req: UserRequest, 
       })),
     });
 
-    console.log(`[Raffle] ${numTickets} Ticket(s) created UNPAID for ${email}: ${ticketIds.join(', ')}`);
+    console.log(`[Raffle] ${numTickets} Ticket(s) created UNPAID: ${ticketIds.join(', ')}`);
     return res.status(201).json({
       ticketIds,
       amount: event.rafflePrice * numTickets,
@@ -111,6 +107,19 @@ raffleRouter.post('/', requireUser, raffleRateLimiter, async (req: UserRequest, 
   } catch (err) {
     console.error('[Raffle] Create error:', err);
     return res.status(500).json({ error: { code: 'INTERNAL', message: 'Failed to create raffle ticket(s)' } });
+  }
+});
+
+// ─── DELETE /unpaid — Remove the account's unpaid tickets for this event ─────
+raffleRouter.delete('/unpaid', requireUser, async (req: UserRequest, res, next) => {
+  try {
+    const removed = await removeUnpaidTickets(req.account!.id, (await currentEvent()).year);
+    if (removed === null) {
+      return res.status(409).json({ error: { code: 'PAYMENT_IN_PROGRESS', message: 'A payment for these tickets is being checked. Try again in a few minutes.' } });
+    }
+    res.json({ removed });
+  } catch (err) {
+    next(err);
   }
 });
 

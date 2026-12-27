@@ -40,11 +40,15 @@ import { entriesRouter } from './routes/entries.js';
 import { invitesRouter } from './routes/invites.js';
 import { payLinksRouter } from './routes/payLinks.js';
 import { adminEventsRouter } from './routes/admin/events.js';
+import { adminWaitlistRouter } from './routes/admin/waitlist.js';
+import { keepLogPrivate } from './utils/logPrivacy.js';
 import { adminExportsRouter } from './routes/admin/exports.js';
 import { prisma } from './storage/prisma.js';
 import { auditAdminChanges } from './middleware/adminAudit.js';
 import { corsOptions, securityHeaders, errorHandler } from './middleware/security.js';
 
+
+keepLogPrivate();
 
 // Refuse to start with unsafe settings (see src/config.ts).
 const config = assertConfig();
@@ -113,6 +117,7 @@ app.use('/api/v1/admin/feedback', adminFeedbackRouter);
 app.use('/api/v1/admin/enquiries', adminEnquiriesRouter);
 app.use('/api/v1/admin/events', adminEventsRouter);
 app.use('/api/v1/admin/exports', adminExportsRouter);
+app.use('/api/v1/admin/waitlist', adminWaitlistRouter);
 
 // Reports unhandled errors to Sentry (no-op when SENTRY_DSN is not set).
 Sentry.setupExpressErrorHandler(app);
