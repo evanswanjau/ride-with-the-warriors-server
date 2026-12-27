@@ -7,7 +7,7 @@ What changed after the review of 28 December 2026, what the website and admin st
 - **Paying.** The payment is saved before M-Pesa is asked. One prompt at a time per entry; it locks the entry for 90 seconds. No clear answer from the bank leaves the payment `PENDING`, so a later answer still counts.
 - **Who may pay.** A saved unpaid entry can be paid after registration closes while paid riders are below `Event.riderCap` (2,000). At the limit, after the ride day, and after the raffle closes, no new prompt is sent. Money already taken is always settled or listed as a problem.
 - **Money to sort out.** `Payment.problem` is `DUPLICATE`, `CANCELLED`, `NO_ITEM`, `SHORT` or `EXTRA`. M-Pesa answers for a reference we do not know are kept in `UnmatchedCallback`. Cash, bank and lost M-Pesa payments can be recorded.
-- **Timed jobs** (`services/jobs.ts`) run inside the server, on Kenyan time: unfinished payments every minute, reminders and cleaning daily. `CRON_REMINDERS_ENABLED` and `Event.remindersOn` switch reminders.
+- **Timed jobs** (`services/jobs.ts`) run inside the server, on Kenyan time: unfinished payments every minute, reminders and cleaning daily. `Event.remindersOn` switches reminders off for an event.
 - **Reminders** go only to people of the current event. A payment reminder goes to whoever pays, every 3 days, at most 10 times.
 - **Messages.** Ten at a time, up to 300 a minute; messages to one person go before messages to everyone. A failed one is tried again for about a day.
 - **Limits.** Limits per internet address are wide, because many phones share one. What protects a person is counted per phone, email or account in the database: 8 login codes per 10 minutes, 5 guesses per code.
