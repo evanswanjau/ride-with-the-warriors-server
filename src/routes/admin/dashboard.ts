@@ -8,6 +8,7 @@ import { requireAdmin } from '../../middleware/auth.js';
 import { yearParam } from '../../services/events.js';
 import { ageBands, byCircuit, dailyStats, hourly, latestActivity, moneyReceived, PAID_RIDER, raffleTotals, recentActivity, registrationTotals } from '../../services/dashboardStats.js';
 import { paymentProblems, PROBLEM_KINDS } from '../../services/paymentProblems.js';
+import { lateRiders } from '../../services/registrations/adminList.js';
 
 export const adminDashboardRouter = Router();
 
@@ -26,7 +27,7 @@ adminDashboardRouter.get('/', requireAdmin, async (req, res) => {
         const now = new Date();
         const from = new Date(now.getTime() - 180 * DAY_MS); // 6 months; the client slices per chart
 
-        const [regs, raffle, staleUnpaid, checkouts, days, hours, ages, circuits, tshirts, genders, [recentRegs, recentPayments, recentRaffle], money, problems, latest] = await Promise.all([
+        const [regs, raffle, staleUnpaid, checkouts, days, hours, ages, circuits, tshirts, genders, [recentRegs, recentPayments, recentRaffle], money, problems, latest, late] = await Promise.all([
             registrationTotals(year),
             raffleTotals(year),
             prisma.registration.count({ where: { ...where, status: 'UNPAID', createdAt: { lt: new Date(now.getTime() - 2 * DAY_MS) } } }),
@@ -41,6 +42,7 @@ adminDashboardRouter.get('/', requireAdmin, async (req, res) => {
             moneyReceived(year),
             paymentProblems(year),
             latestActivity(year),
+            lateRiders(year),
         ]);
 
         const hourMap = new Map(hours.map(h => [h.hour, h.registrations]));
@@ -77,7 +79,7 @@ adminDashboardRouter.get('/', requireAdmin, async (req, res) => {
         res.json({
             year: year ?? null,
             summary: {
-                registrations: { total: regs.total, paid: regs.paid, unpaid: regs.unpaid, cancelled: regs.cancelled, complimentary: regs.complimentary },
+                registrations: { total: regs.total, paid: regs.paid, unpaid: regs.unpaid, cancelled: regs.cancelled, complimentary: regs.complimentary, late },
                 raffle: { total: raffle.total, paid: raffle.paid, revenue: raffle.revenue },
                 revenue: regs.revenue + raffle.revenue,
                 registrationRevenue: regs.revenue,

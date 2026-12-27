@@ -105,6 +105,9 @@ function listWhere(q: ListQuery, now: Date, without?: Ticked | 'status'): Where 
     return { AND: and };
 }
 
+/** Riders not paid for over 7 days, as the list's `late=true` finds them. */
+export const lateRiders = (year: number | undefined) => prisma.registration.count({ where: listWhere({ year, late: 'true' }, new Date()) });
+
 export const registrationWhere = (q: ListQuery): Where => listWhere(q, new Date());
 
 /** ?sort=name | amount | registered | bib | category with ?dir=asc | desc; newest first by default. A team stays together, captain first. */

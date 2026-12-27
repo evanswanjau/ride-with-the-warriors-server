@@ -188,6 +188,11 @@ export interface LatestItem {
     amount: number | null;
     purpose: string | null;
     registrationId: string | null;
+    /** What finds the payment in the Payments list: its M-Pesa code, or its id. */
+    payment: string | null;
+    /** What finds the tickets or the donation in their own list. */
+    paymentId: string | null;
+    donationId: string | null;
     at: Date;
 }
 
@@ -195,7 +200,8 @@ export interface LatestItem {
 export function latestActivity(year: number | undefined, take = 24) {
     return prisma.$queryRaw<LatestItem[]>`
         (SELECT 'ENTRY' AS kind, COALESCE(g."teamName", r."firstName" || ' ' || r."lastName") AS name,
-                r.riders, c."title" AS circuit, NULL::int AS amount, NULL AS purpose, r."id" AS "registrationId", g."createdAt" AS at
+                r.riders, c."title" AS circuit, NULL::int AS amount, NULL AS purpose, r."id" AS "registrationId",
+                NULL AS payment, NULL AS "paymentId", NULL AS "donationId", g."createdAt" AS at
          FROM "RegistrationGroup" g
          JOIN LATERAL (
              SELECT x."id", x."firstName", x."lastName", (COUNT(*) OVER ())::int AS riders
@@ -206,7 +212,8 @@ export function latestActivity(year: number | undefined, take = 24) {
          ORDER BY g."createdAt" DESC LIMIT ${take})
         UNION ALL
         (SELECT 'PAYMENT', COALESCE(pyg."teamName", r."firstName" || ' ' || r."lastName", pyd."name", k.name),
-                NULL, NULL, p."amountKes", p."purposeType"::text, p."registrationId", p."createdAt"
+                NULL, NULL, p."amountKes", p."purposeType"::text, p."registrationId",
+                COALESCE(NULLIF(p."mpesaReceiptNumber", ''), p."id"), p."id", p."donationId", p."createdAt"
          FROM "Payment" p ${PAYMENT_YEAR_JOIN}
          LEFT JOIN "Registration" r ON r."id" = p."registrationId"
          LEFT JOIN LATERAL (
