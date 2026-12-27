@@ -56,7 +56,11 @@ async function payItem(p: Payment, purpose: PaymentPurpose, receipt: string | nu
                 return fit;
             }
             if (entry.status !== 'UNPAID') return opts.repeat ? null : entry.status === 'CANCELLED' ? 'CANCELLED' : 'DUPLICATE';
-            const fit = compare(p, amountDue(entry), opts.accepted);
+            // A team that turned to paying rider by rider owes only what its unpaid riders do.
+            const owed = entry.splitStartedAt
+                ? (await prisma.registration.aggregate({ where: { registrationGroupId: entry.id, status: 'UNPAID' }, _sum: { amountKes: true } }))._sum.amountKes ?? 0
+                : amountDue(entry);
+            const fit = compare(p, owed, opts.accepted);
             if (fit === 'SHORT') return fit;
             // Bibs, a confirmation email per rider and a bundled bike hire marked paid.
             if (!await settleEntryPaid(entry.id, { receipt })) return opts.repeat ? null : 'DUPLICATE';

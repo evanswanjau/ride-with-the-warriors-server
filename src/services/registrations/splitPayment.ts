@@ -17,6 +17,7 @@ import type { Registration, RegistrationGroup } from '../../generated/client/ind
 import { prisma } from '../../storage/prisma.js';
 import { LOCKED_TX } from '../numbering.js';
 import { eventForYear } from '../events.js';
+import { IN_FLIGHT_MS } from '../payments.js';
 import { holdRiderPlace, releaseRiderPlace } from '../riderCap.js';
 import { amountDue } from './entries.js';
 import { DraftError } from './drafts.js';
@@ -50,7 +51,7 @@ export async function fixTeam(stored: RegistrationGroup): Promise<RegistrationGr
     const fixed = await prisma.$transaction(async (tx) => {
         const locked = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "RegistrationGroup" WHERE "id" = ${entry.id} AND "status" = 'UNPAID' AND "splitStartedAt" IS NULL FOR UPDATE`;
         if (locked.length === 0) return null; // fixed (or paid) by another request just now
-        if (await tx.payment.count({ where: { registrationGroupId: entry.id, riderShare: false, status: { in: ['PENDING', 'PAID'] } } })) {
+        if (await tx.payment.count({ where: { registrationGroupId: entry.id, riderShare: false, bikeHireId: null, OR: [{ status: 'PENDING', createdAt: { gt: new Date(Date.now() - IN_FLIGHT_MS) } }, { status: 'FLAGGED' }, { status: 'PAID', problemResolvedAt: null }] } })) {
             throw new DraftError(409, 'PAYMENT_IN_PROGRESS', 'A payment for the whole team is in progress.');
         }
         const riders = await tx.registration.findMany({ where: { registrationGroupId: entry.id, status: { not: 'CANCELLED' } }, orderBy: ordered, select: { id: true, bikeHire: { select: { amount: true, status: true } } } });

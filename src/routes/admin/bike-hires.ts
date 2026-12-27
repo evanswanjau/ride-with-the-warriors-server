@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { requireAdmin, type AuthenticatedRequest } from '../../middleware/auth.js';
 import { BIKE_HIRE_STATUSES, bikeHireList, setBikeHireStatus } from '../../services/adminBikeHires.js';
+import { HasPaymentError } from '../../services/handMarks.js';
+import { DraftError } from '../../services/registrations/drafts.js';
 import { pageOf } from '../../services/adminFilters.js';
 
 export const bikeHiresRouter = Router();
@@ -27,6 +29,7 @@ bikeHiresRouter.post('/:id/status', async (req: AuthenticatedRequest, res, next)
         if (!bikeHire) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Bike hire not found' } });
         res.json(bikeHire);
     } catch (error) {
+        if (error instanceof DraftError || error instanceof HasPaymentError) return res.status(error.status).json({ error: { code: error.code, message: error.message } });
         next(error);
     }
 });

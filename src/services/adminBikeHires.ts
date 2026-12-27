@@ -2,11 +2,14 @@
 import type { Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
 import { known, listOf, phoneStarts, searchTerms, type ListQuery } from './adminFilters.js';
-import { yearParam } from './events.js';
+import { eventForYear, yearParam } from './events.js';
+import { recordMarkedPaid, undoMarkedPaid } from './handMarks.js';
+import { DraftError } from './registrations/drafts.js';
+import { cancelBike } from './registrations/entryBikes.js';
 
 type Where = Prisma.BikeHireWhereInput;
-export type BikeHireStatus = 'PENDING' | 'PAID' | 'COLLECTED' | 'RETURNED';
-export const BIKE_HIRE_STATUSES: readonly BikeHireStatus[] = ['PENDING', 'PAID', 'COLLECTED', 'RETURNED'];
+export type BikeHireStatus = 'PENDING' | 'PAID' | 'COLLECTED' | 'RETURNED' | 'CANCELLED';
+export const BIKE_HIRE_STATUSES: readonly BikeHireStatus[] = ['PENDING', 'PAID', 'COLLECTED', 'RETURNED', 'CANCELLED'];
 /** The rider has, or had, the bike. */
 const HANDED_OVER: readonly BikeHireStatus[] = ['COLLECTED', 'RETURNED'];
 
@@ -65,8 +68,15 @@ export async function bikeHireList(q: ListQuery, skip: number, take: number) {
  * Null when there is no such hire.
  */
 export async function setBikeHireStatus(id: string, status: BikeHireStatus, by: string, now = new Date()) {
-    const hire = await prisma.bikeHire.findUnique({ where: { id }, select: { registrationId: true, eventYear: true } });
+    const hire = await prisma.bikeHire.findUnique({ where: { id }, select: { registrationId: true, eventYear: true, status: true, amount: true, registration: { select: { status: true, registrationGroupId: true } } } });
     if (!hire) return null;
+    if (status === 'CANCELLED') {
+        if (hire.status !== 'CANCELLED') await cancelBike(id, await eventForYear(hire.eventYear));
+        return prisma.bikeHire.findUniqueOrThrow({ where: { id } });
+    }
+    if (hire.status === 'CANCELLED') throw new DraftError(409, 'BIKE_CANCELLED', 'This hire was cancelled. The rider can book a bike again.');
+    // A bike of an unpaid entry is paid with it.
+    if (status !== 'PENDING' && hire.registration.status === 'UNPAID') throw new DraftError(409, 'NOT_PAID', 'This rider has not paid for the entry yet. The bike is part of that payment.');
     const { registrationId, eventYear } = hire;
     return prisma.$transaction(async (tx) => {
         if (HANDED_OVER.includes(status)) {
@@ -79,6 +89,9 @@ export async function setBikeHireStatus(id: string, status: BikeHireStatus, by: 
         } else {
             await tx.riderCheckIn.updateMany({ where: { registrationId }, data: { bikeGivenAt: null, bikeGivenBy: null } });
         }
+        // Marked paid by hand: recorded as cash, so the totals add up (services/handMarks.ts).
+        if (hire.status === 'PENDING' && status !== 'PENDING') await recordMarkedPaid(tx, { purpose: 'BIKE_HIRE', bikeHireId: id, registrationId }, Math.round(hire.amount), by);
+        if (hire.status !== 'PENDING' && status === 'PENDING') await undoMarkedPaid(tx, { bikeHireId: id }, by);
         return tx.bikeHire.update({ where: { id }, data: { status } });
     });
 }

@@ -76,7 +76,7 @@ const TICKED = {
         return bands.length ? { OR: bands.map(b => ({ dobDate: bornBetween(b, now) })) } : NOBODY;
     },
     kit: (v: string[]): Where => ({ tshirtSize: { in: v } }),
-    bike: (v: string[]): Where => yesNo(v, { bikeHire: { isNot: null } }, { bikeHire: { is: null } }),
+    bike: (v: string[]): Where => yesNo(v, { bikeHire: { status: { not: 'CANCELLED' } } }, { OR: [{ bikeHire: { is: null } }, { bikeHire: { status: 'CANCELLED' } }] }),
 };
 type Ticked = keyof typeof TICKED;
 
