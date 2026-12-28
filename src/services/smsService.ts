@@ -2,7 +2,7 @@ import nodemailer from 'nodemailer';
 import type { Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
 import { messagingDisabled, logSuppressed, filterAllowedPhones } from '../utils/messaging.js';
-import { enqueue, sendNow, registerDeliverer } from './outbox.js';
+import { enqueue, hideLinks, sendNow, registerDeliverer } from './outbox.js';
 import { alertSmsFailing, warnIfLowCredit } from './smsAlerts.js';
 
 const BASE_URL = 'https://sms.textsms.co.ke/api/services';
@@ -105,6 +105,10 @@ const INVALID_NUMBER = '1003';
 /** A rider waits for a login code, so give up on a provider that does not answer. */
 const CODE_TIMEOUT_MS = 10_000;
 
+/** A log row that cannot be saved must not make a sent SMS look failed: it would be sent again. */
+const saveLog = (data: Prisma.SmsLogCreateManyInput[]) => data.length === 0 ? undefined
+    : prisma.smsLog.createMany({ data }).catch(err => console.error('[SMS Service] Could not save the SMS log:', (err as Error).message));
+
 export type SendSmsOptions = {
     /** Text stored instead of the real message (one-time codes, which must never be stored). */
     logAs?: string;
@@ -112,6 +116,9 @@ export type SendSmsOptions = {
     template?: string;
     /** Idempotency key; with several recipients each gets `<key>:<number>`. */
     dedupeKey?: string;
+    meta?: Record<string, unknown>;
+    /** Not sent after this (services/outbox.ts). */
+    expiresAt?: Date;
     /** Send now instead of queuing (login codes only). Not retried. */
     immediate?: boolean;
 };
@@ -139,7 +146,7 @@ export const smsService = {
                     });
                     if (ok) successCount++; else failedCount++;
                 } else {
-                    await enqueue({ channel: 'SMS', recipient: n, template, payload: { message }, dedupeKey: keyFor(n) });
+                    await enqueue({ channel: 'SMS', recipient: n, template, payload: { message }, dedupeKey: keyFor(n), meta: opts.meta, expiresAt: opts.expiresAt });
                     successCount++;
                 }
             } catch (err) {
@@ -155,7 +162,7 @@ export const smsService = {
      * worker; everything else calls sendSMS.
      */
     async deliverSMS(recipients: string[], message: string, opts: { logAs?: string; timeoutMs?: number } = {}): Promise<SendResult> {
-        const logMessage = opts.logAs ?? message;
+        const logMessage = opts.logAs ?? hideLinks(message);
         if (messagingDisabled('sms')) {
             logSuppressed('sms', recipients.length);
             return { success: true, successCount: 0, failedCount: 0 };
@@ -266,21 +273,19 @@ export const smsService = {
                 }
             }
 
-            if (logsData.length > 0) {
-                await prisma.smsLog.createMany({ data: logsData });
-            }
-
+            await saveLog(logsData);
             return { success: successCount > 0, successCount, failedCount, reason, badNumber };
         } catch (error) {
-            console.error(`[SMS Service] Error sending SMS:`, (error as Error).message);
+            const errorText = (error as Error).message;
+            console.error(`[SMS Service] Error sending SMS:`, errorText);
             const failedLogs = formattedRecipients.map(r => ({
                 phoneNumber: r,
                 message: logMessage,
                 status: 'Error: ' + String((error as Error).message).substring(0, 50),
             }));
-            await prisma.smsLog.createMany({ data: failedLogs });
+            await saveLog(failedLogs);
 
-            return { success: false, successCount: 0, failedCount: recipients.length, reason: (error as Error).message };
+            return { success: false, successCount: 0, failedCount: recipients.length, reason: errorText };
         }
     },
 

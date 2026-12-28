@@ -13,6 +13,7 @@
  * number. Rows that already have a number are left alone, so repeated or late
  * callbacks are harmless.
  */
+import type { Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
 import { linkLegacyRow } from './backfills/riderModel.js';
 
@@ -77,6 +78,20 @@ export function lowestFreeBib(range: BibRange, taken: Iterable<string>): string 
     return n > range.end ? null : formatBib(n, range.prefix);
 }
 
+/**
+ * The number after a full range: the first free one past its end that is not in another
+ * category's range (99 Cubs C201–C299, then C300, then C1000 after the Champs' C301–C999).
+ */
+export function overflowBib(range: BibRange, others: BibRange[], taken: Iterable<string>): string {
+    const used = new Set([...taken].map(b => bibNumberValue(b, range.prefix)));
+    const same = others.filter(o => o.prefix === range.prefix);
+    for (let n = range.end + 1; ; n++) {
+        const other = same.find(o => n >= o.start && n <= o.end);
+        if (other) n = other.end;
+        else if (!used.has(n)) return formatBib(n, range.prefix);
+    }
+}
+
 async function nextBibInRange(
     tx: Tx,
     eventYear: number,
@@ -101,9 +116,13 @@ async function nextBibInRange(
         where: { eventYear, bibNumber: range.prefix ? { startsWith: range.prefix } : { not: null } },
         select: { bibNumber: true },
     });
-    const bib = lowestFreeBib(range, [...taken.map(t => t.bibNumber!), ...reserved]);
-    if (!bib) console.error(`[Numbering] ${eventYear} bib range ${cat.regRange} for ${categoryName} is full`);
-    return bib;
+    const used = [...taken.map(t => t.bibNumber!), ...reserved];
+    const bib = lowestFreeBib(range, used);
+    if (bib) return bib;
+    const others = await tx.pricingCategory.findMany({ where: { eventYear, regRange: { not: cat.regRange } }, select: { regRange: true } });
+    const next = overflowBib(range, others.flatMap(o => parseBibRange(o.regRange) ?? []), used);
+    console.warn(`[Numbering] ${eventYear} bib range ${cat.regRange} for ${categoryName} is full; gave ${next}`);
+    return next;
 }
 
 /**
@@ -116,6 +135,19 @@ export async function assignBibs(registrationId: string) {
     const linked = await prisma.registration.findUnique({ where: { id: registrationId }, select: { registrationGroupId: true } });
     if (linked && !linked.registrationGroupId) await linkLegacyRow(registrationId);
     return prisma.$transaction(tx => assignBibsIn(tx, registrationId), LOCKED_TX);
+}
+
+/** Riders with a place and no bib (their category had no usable range when they paid). */
+export const missingBibWhere = { bibNumber: null, status: { in: ['PAID', 'CONFIRMED', 'COMPLEMENTARY'] } } satisfies Prisma.RegistrationWhereInput;
+
+/** Gives every such rider of a year their bib. */
+export async function assignMissingBibs(eventYear: number): Promise<{ assigned: number; stillMissing: number }> {
+    const where = { ...missingBibWhere, eventYear };
+    const riders = await prisma.registration.findMany({ where, select: { id: true, registrationGroupId: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+    const entries = new Map(riders.map(r => [r.registrationGroupId ?? r.id, r.id]));
+    for (const id of entries.values()) await assignBibs(id);
+    const stillMissing = await prisma.registration.count({ where });
+    return { assigned: Math.max(0, riders.length - stillMissing), stillMissing };
 }
 
 /** assignBibs inside the caller's transaction (the row must already belong to an entry). */
@@ -206,34 +238,48 @@ export async function assignTicketNumbers(ticketIds: string[]) {
 }
 
 /** Numbers are unique per event year; every year starts again at AA001. */
-async function assignTicketNumbersForYear(ticketIds: string[], eventYear: number) {
-    return prisma.$transaction(async (tx) => {
-        await lock(tx, raffleLock(eventYear));
+function assignTicketNumbersForYear(ticketIds: string[], eventYear: number) {
+    return prisma.$transaction(tx => numberTickets(tx, ticketIds, eventYear), LOCKED_TX);
+}
 
-        const tickets = await tx.raffleTicket.findMany({ where: { id: { in: ticketIds }, eventYear }, orderBy: { createdAt: 'asc' } });
-        const pending = tickets.filter(t => !t.ticketNumber);
-        if (pending.length === 0) return tickets;
+/** Holds the raffle numbers of the tickets' years until the transaction ends. Take it before locking tickets. */
+export async function lockRaffles(tx: Tx, ticketIds: string[]) {
+    const years = await tx.raffleTicket.findMany({ where: { id: { in: ticketIds } }, select: { eventYear: true }, distinct: ['eventYear'], orderBy: { eventYear: 'asc' } });
+    for (const { eventYear } of years) await lock(tx, raffleLock(eventYear));
+    return years.map(y => y.eventYear);
+}
 
-        const taken = await tx.raffleTicket.findMany({ where: { eventYear, ticketNumber: { not: null } }, select: { ticketNumber: true } });
-        const used = new Set(taken.map(t => codeToOrdinal(t.ticketNumber!)).filter(n => n > 0));
+/** assignTicketNumbers inside the caller's transaction. */
+export async function assignTicketNumbersIn(tx: Tx, ticketIds: string[]) {
+    for (const year of await lockRaffles(tx, ticketIds)) await numberTickets(tx, ticketIds, year);
+}
 
-        const assigned = new Map<string, string>();
-        let next = 1;
-        for (const t of pending) {
-            while (used.has(next)) next++;
-            const code = ordinalToCode(next);
-            if (!code) {
-                console.error('[Numbering] Raffle ticket range is full');
-                break;
-            }
-            used.add(next);
-            assigned.set(t.id, code);
+async function numberTickets(tx: Tx, ticketIds: string[], eventYear: number) {
+    await lock(tx, raffleLock(eventYear));
+
+    const tickets = await tx.raffleTicket.findMany({ where: { id: { in: ticketIds }, eventYear }, orderBy: { createdAt: 'asc' } });
+    const pending = tickets.filter(t => !t.ticketNumber);
+    if (pending.length === 0) return tickets;
+
+    const taken = await tx.raffleTicket.findMany({ where: { eventYear, ticketNumber: { not: null } }, select: { ticketNumber: true } });
+    const used = new Set(taken.map(t => codeToOrdinal(t.ticketNumber!)).filter(n => n > 0));
+
+    const assigned = new Map<string, string>();
+    let next = 1;
+    for (const t of pending) {
+        while (used.has(next)) next++;
+        const code = ordinalToCode(next);
+        if (!code) {
+            console.error('[Numbering] Raffle ticket range is full');
+            break;
         }
+        used.add(next);
+        assigned.set(t.id, code);
+    }
 
-        for (const [id, ticketNumber] of assigned) {
-            await tx.raffleTicket.update({ where: { id }, data: { ticketNumber } });
-        }
-        return tickets.map(t => ({ ...t, ticketNumber: t.ticketNumber ?? assigned.get(t.id) ?? null }));
-    }, LOCKED_TX);
+    for (const [id, ticketNumber] of assigned) {
+        await tx.raffleTicket.update({ where: { id }, data: { ticketNumber } });
+    }
+    return tickets.map(t => ({ ...t, ticketNumber: t.ticketNumber ?? assigned.get(t.id) ?? null }));
 }
 

@@ -124,7 +124,7 @@ describe.skipIf(!hasDb)('Limits per person', () => {
         const ip = from('203.0.113.81');
         const phoneNumber = '0711000997';
         const { body } = await request.post('/api/v1/donations').set(ip).send({ name: 'Lim It', email: 'limit@example.com', phone: phoneNumber, amount: 100 });
-        await beginAttempt({ purpose: 'DONATION', donationId: body.donationId }, 100, '254711000997');
+        await beginAttempt({ purpose: 'DONATION', donationId: body.donationId }, 'limits-prompt-1', 100, '254711000997');
         for (let i = 0; i < 15; i++) {
             const res = await request.post('/api/v1/donations/pay/stk-push').set(ip).set('X-Donation-Token', body.donationToken).send({ donationId: body.donationId, phoneNumber });
             expect(res.status).toBe(409);

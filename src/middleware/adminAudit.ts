@@ -1,7 +1,8 @@
 /**
  * Writes an AdminAuditLog row for every successful admin change.
  *
- * Mounted once in front of all /api/v1/admin routes. Reads (GET/HEAD/OPTIONS),
+ * Mounted once in front of all /api/v1/admin routes. Downloads of people's details are
+ * logged too, with the filters used. Other reads (GET/HEAD/OPTIONS),
  * failed requests (status >= 400) and the auth routes (login/logout) are not logged.
  * The row is written after the response is sent, so a logging failure never
  * breaks the admin's request; it is reported to the console instead.
@@ -89,10 +90,13 @@ export function describePath(originalUrl: string, params: Record<string, string>
 
 export function auditAdminChanges(req: AuthenticatedRequest, res: Response, next: NextFunction) {
     const method = req.method.toUpperCase();
-    if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return next();
+    const download = method === 'GET' && /\/exports\/|\/export$/.test(req.originalUrl.split('?')[0]);
+    if (!download && (method === 'GET' || method === 'HEAD' || method === 'OPTIONS')) return next();
     if (req.originalUrl.startsWith('/api/v1/admin/auth')) return next();
+    // Only counts people; a POST because typed and uploaded lists do not fit in an address.
+    if (req.originalUrl.startsWith('/api/v1/admin/email/recipients')) return next();
 
-    const body = redactBody(req.body);
+    const body = redactBody(download ? req.query : req.body);
     res.on('finish', () => {
         if (res.statusCode >= 400 || !req.admin) return;
         const { path, entityId } = describePath(req.originalUrl, req.params as Record<string, string>);

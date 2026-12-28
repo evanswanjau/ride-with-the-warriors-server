@@ -47,7 +47,7 @@ export async function findPaidButUnpaid(): Promise<RepairCase[]> {
     const payments = await prisma.payment.findMany({
         where: {
             status: 'PAID',
-            // A team rider's share never pays for the rest of the team (payments.finishPaidEntries
+            // A team rider's share never pays for the rest of the team (payments.finishPaidItems
             // finishes a stuck one).
             riderShare: false,
             registrationId: { not: null },

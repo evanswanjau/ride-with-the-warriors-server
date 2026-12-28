@@ -86,6 +86,15 @@ export async function getPricingCategories(eventYear?: number, client: Pick<Pris
   }
 }
 
+/** The year has no price for what is being entered (Pricing in the admin). */
+export class NotPricedError extends Error {
+  status = 409;
+  code = 'NOT_PRICED';
+  constructor(circuitId: string, type: string) {
+    super(`There is no price yet for ${type} entries on the ${circuitId} circuit. Contact the organisers.`);
+  }
+}
+
 export function getClassification(
   categories: PricingCategoryRow[],
   circuitId: QuoteRequest['circuitId'],
@@ -143,8 +152,8 @@ export function getClassification(
     };
   }
 
-  // Fallback
-  return { category: 'Rider', regRange: 'TBD', price: 2000, colorCode: 'Black', hexColor: '#000000', remarks: '' };
+  // Never a made-up price: the entry cannot be paid until an admin sets one.
+  throw new NotPricedError(circuitId, type);
 }
 
 export async function buildQuote(input: {

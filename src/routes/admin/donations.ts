@@ -1,54 +1,19 @@
 import { Router } from 'express';
-import type { Prisma } from '../../generated/client/index.js';
 import { prisma } from '../../storage/prisma.js';
 import { requireAdmin } from '../../middleware/auth.js';
+import { pageOf } from '../../services/adminFilters.js';
+import { donationList } from '../../services/adminDonations.js';
 import { yearParam } from '../../services/events.js';
 
 export const adminDonationsRouter = Router();
 
-// List all donations with optional filters
+// Donations, newest first, with the numbers for the page's tabs. Takes year, status, search,
+// dateFrom, dateTo (services/adminDonations.ts), page and limit.
 adminDonationsRouter.get('/', requireAdmin, async (req, res) => {
     try {
-        const page = Number(req.query.page) || 1;
-        const limit = Number(req.query.limit) || 20;
-        const skip = (page - 1) * limit;
-
-        const { status, search } = req.query;
-
-        const where: Prisma.DonationWhereInput = {};
-        const year = yearParam(req.query.year);
-        if (year) where.eventYear = year;
-        if (status) where.status = String(status).toUpperCase() as Prisma.DonationWhereInput['status'];
-        
-        if (search) {
-            const s = String(search).trim();
-            where.OR = [
-                { name: { contains: s, mode: 'insensitive' } },
-                { email: { contains: s, mode: 'insensitive' } },
-                { phone: { contains: s } },
-                { mpesaCode: { contains: s, mode: 'insensitive' } }
-            ];
-        }
-
-        const [donations, total] = await Promise.all([
-            prisma.donation.findMany({
-                where,
-                skip,
-                take: limit,
-                orderBy: { createdAt: 'desc' },
-            }),
-            prisma.donation.count({ where }),
-        ]);
-
-        res.json({
-            donations,
-            pagination: {
-                total,
-                pages: Math.ceil(total / limit),
-                page,
-                limit,
-            },
-        });
+        const { skip, limit, answer } = pageOf(req.query, 20);
+        const list = await donationList(req.query, skip, limit);
+        res.json({ ...list, pagination: answer(list.totals.count) });
     } catch (error) {
         console.error('[Admin Donations] Fetch error:', error);
         res.status(500).json({ error: { code: 'INTERNAL', message: 'Failed to fetch donations' } });

@@ -10,6 +10,7 @@ import app from '../../index.js';
 import { prisma } from '../../storage/prisma.js';
 import { settlePayment, recordAttempt } from '../../services/payments.js';
 import { runDataChecks } from '../../services/dataChecks.js';
+import { enter } from '../fixtures/entryFlows.js';
 import { splitEvenly } from '../../services/registrations/riderRows.js';
 
 const request = supertest(app);
@@ -24,7 +25,7 @@ async function login(email: string) {
 }
 
 const person = (i: number, over: Record<string, unknown> = {}) => ({
-    id: `m${i}`, isCaptain: i === 0, firstName: `Member${i}`, lastName: 'Rift', email: `m${i}-${uniq()}@example.com`,
+    firstName: `Member${i}`, lastName: 'Rift', email: `m${i}-${uniq()}@example.com`,
     phoneNumber: '0712345678', idNumber: `${30000000 + Number(uniq().slice(-6)) + i}`, dob: '1990-01-01',
     gender: i === 2 ? 'female' : 'male', tshirtSize: 'L', emergencyContactName: 'Jo Doe', emergencyPhone: '0712345679', ...over,
 });
@@ -56,17 +57,16 @@ describe.skipIf(!hasDb)('Registrations as entry + riders', () => {
     it('a team is one entry; riders keep their order, share the price, and the stored form stays empty', async () => {
         const me = await login(`captain${uniq()}@example.com`);
         const members = [0, 1, 2, 3, 4].map(i => person(i));
-        const res = await request.post('/api/v1/registrations').set(me.auth)
-            .send({ circuitId: 'recon', type: 'team', payload: { teamDetails: { teamName: 'Rift Riders', members, hireBike: true } } });
+        const res = await enter(me.auth, { circuitId: 'recon', type: 'team', teamName: 'Rift Riders', hireBike: true }, members);
         expect(res.status).toBe(201);
 
         const entry = await prisma.registrationGroup.findFirstOrThrow({ where: { registrations: { some: { id: res.body.registrationId } } } });
-        expect(entry).toMatchObject({ type: 'team', entryType: 'TEAM', teamName: 'Rift Riders', status: 'UNPAID', accountId: me.accountId, totalAmount: 10500 });
+        expect(entry).toMatchObject({ type: 'team', entryType: 'TEAM', teamName: 'Rift Riders', status: 'UNPAID', accountId: me.accountId, totalAmount: 9000 });
         expect(entry.eventCircuitId).toBeTruthy();
         expect((entry.pricing as { totalAmount: number }).totalAmount).toBe(10500);
 
         const riders = await prisma.registration.findMany({ where: { registrationGroupId: entry.id }, orderBy: { position: 'asc' } });
-        expect(riders.map(r => [r.position, r.firstName, r.amountKes])).toEqual([[0, 'Member0', 2100], [1, 'Member1', 2100], [2, 'Member2', 2100], [3, 'Member3', 2100], [4, 'Member4', 2100]]);
+        expect(riders.map(r => [r.position, r.firstName, r.amountKes])).toEqual([[0, 'Member0', 1800], [1, 'Member1', 1800], [2, 'Member2', 1800], [3, 'Member3', 1800], [4, 'Member4', 1800]]);
         expect(riders[0].id).toBe(res.body.registrationId);
         expect(riders.every(r => r.payload === null && r.pricing === null && r.dobDate?.toISOString().startsWith('1990-01-01'))).toBe(true);
         // One bike on the entry, on the first rider.
@@ -99,40 +99,17 @@ describe.skipIf(!hasDb)('Registrations as entry + riders', () => {
 
     it('a family entry keeps the guardian on every rider and each child at their category price', async () => {
         const me = await login(`parent${uniq()}@example.com`);
-        const familyDetails = {
-            guardian: { firstName: 'Mama', lastName: 'Rift', fullName: 'Mama Rift', email: `mama${uniq()}@example.com`, phoneNumber: '0712345670', relationship: 'parent', participation: 'none' },
-            riders: {
-                cubs: [{ id: 'c1', firstName: 'Cub', lastName: 'Rift', dob: '2020-01-15', gender: 'male', tshirtSize: 'XS' }],
-                champs: [{ id: 'h1', firstName: 'Champ', lastName: 'Rift', dob: '2015-06-10', gender: 'female', tshirtSize: 'S' }],
-                tigers: [],
-            },
-        };
-        const res = await request.post('/api/v1/registrations').set(me.auth).send({ circuitId: 'family', type: 'family', payload: { familyDetails } });
+        const res = await enter(me.auth, { circuitId: 'family', type: 'family', guardian: { relationship: 'parent', phone: '0712345670' } }, [
+            { firstName: 'Cub', lastName: 'Rift', dob: '2020-01-15', gender: 'male', tshirtSize: 'XS' },
+            { firstName: 'Champ', lastName: 'Rift', dob: '2015-06-10', gender: 'female', tshirtSize: 'S' },
+        ]);
         expect(res.status).toBe(201);
         const riders = await prisma.registration.findMany({ where: { registrationGroup: { registrations: { some: { id: res.body.registrationId } } } }, orderBy: { position: 'asc' } });
-        expect(riders.map(r => [r.position, r.category, r.amountKes, r.guardianName, r.email !== null])).toEqual([
-            [0, 'Cubs', 1000, 'Mama Rift', true],
-            [1, 'Champs', 1000, 'Mama Rift', false],
+        expect(riders.map(r => [r.position, r.category, r.amountKes, r.guardianName, r.emergencyPhone])).toEqual([
+            [0, 'Cubs', 1000, 'Cap Tain', '0712345670'],
+            [1, 'Champs', 1000, 'Cap Tain', '0712345670'],
         ]);
         const page = await request.get(`/api/v1/registrations/${riders[0].id}`).set(me.auth);
-        expect(page.body.registration.payload.familyDetails).toEqual({ guardian: { firstName: 'Mama', lastName: 'Rift' } });
-    });
-
-    it('editing an unpaid draft replaces it; a draft with a prompt in flight is kept', async () => {
-        const me = await login(`editor${uniq()}@example.com`);
-        const r = person(0, { isCaptain: false });
-        const first = await request.post('/api/v1/registrations').set(me.auth).send({ circuitId: 'recon', type: 'individual', payload: { riderDetails: r } });
-        const edited = await request.post('/api/v1/registrations').set(me.auth)
-            .send({ registrationId: first.body.registrationId, circuitId: 'blitz', type: 'individual', payload: { riderDetails: { ...r, tshirtSize: 'XL' } } });
-        expect(edited.status).toBe(200);
-        expect(await prisma.registrationGroup.count({ where: { accountId: me.accountId } })).toBe(1);
-        const row = await prisma.registration.findUniqueOrThrow({ where: { id: edited.body.registrationId }, include: { registrationGroup: true } });
-        expect(row).toMatchObject({ tshirtSize: 'XL', registrationGroup: { circuitId: 'blitz' } });
-
-        await recordAttempt({ purpose: 'REGISTRATION', entryId: row.registrationGroupId!, registrationId: row.id }, `ref-${randomUUID()}`, 2000, '254712345678');
-        const locked = await request.post('/api/v1/registrations').set(me.auth)
-            .send({ registrationId: row.id, circuitId: 'recon', type: 'individual', payload: { riderDetails: r } });
-        expect(locked.status).toBe(409);
-        expect(await prisma.registration.count({ where: { id: row.id } })).toBe(1);
+        expect(page.body.registration.payload.familyDetails).toEqual({ guardian: { firstName: 'Cap', lastName: 'Tain' } });
     });
 });

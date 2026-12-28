@@ -1,9 +1,11 @@
 /** The email bodies: registration, raffle and enquiry (services/emailService.ts sends them). */
-import { ride, renderFamilyBibs, SUPPORT_EMAIL, WEBSITE_URL, C, EmailType, RegistrationData, RaffleTicketData, EnquiryData, getNumericId, renderButton, renderIdBlock, renderDetailsTable, renderEventMeta, renderChecklist, getEmailTemplate, oneLine, escapeHtml } from './emailLayout.js';
+import { SUPPORT_EMAIL, WEBSITE_URL, C, EmailType, MailEvent, RegistrationData, RaffleTicketData, EnquiryData, bibText, renderButton, renderIdBlock, renderDetailsTable, renderEventMeta, renderFamilyBibs, renderChecklist, getEmailTemplate, oneLine, escapeHtml, escapeFields } from './emailLayout.js';
 
 // --- EMAIL GENERATORS ---
+// Each escapes what it was given first; subjects are plain text and take the event's name only.
 
-export function getConfirmationEmail(data: RegistrationData): { subject: string; html: string } {
+export function getConfirmationEmail(raw: RegistrationData, event: MailEvent): { subject: string; html: string } {
+  const data = escapeFields(raw);
   const content = `
     <p style="margin: 0 0 5px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
       font-size: 10px; font-weight: 700; letter-spacing: 0.24em; text-transform: uppercase; color: ${C.primaryLight};">
@@ -14,13 +16,13 @@ export function getConfirmationEmail(data: RegistrationData): { subject: string;
       You're on the starting line, ${data.firstName}.
     </h2>
     <p style="margin: 0 0 4px; font-size: 15px; line-height: 1.65; color: ${C.textMuted};">
-      Your registration is confirmed. Keep your ID handy &mdash; you'll need it at check-in.
+      Your registration is confirmed. Keep your bib number and your ID handy &mdash; you'll need them at check-in.
     </p>
 
-    ${renderIdBlock('Registration ID', getNumericId(data.bibNumber ?? data.id), 'Present this at event check-in')}
+    ${renderIdBlock('Your bib number', bibText(data.bibNumber), 'Present this at event check-in')}
     ${data.family ? renderFamilyBibs(data.family) : ''}
-    ${renderDetailsTable(data)}
-    ${renderEventMeta(data)}
+    ${renderDetailsTable(data, event)}
+    ${renderEventMeta(data, event)}
 
     <p style="margin: 20px 0 8px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
       font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">
@@ -38,13 +40,13 @@ export function getConfirmationEmail(data: RegistrationData): { subject: string;
     </p>`;
 
   return {
-    subject: `Registration Confirmed — ${ride.name}`,
-    html: getEmailTemplate(content, 'Registration Confirmed', `Your Registration ID is ${getNumericId(data.bibNumber ?? data.id)}`),
+    subject: `Registration Confirmed — ${event.name}`,
+    html: getEmailTemplate(content, 'Registration Confirmed', data.bibNumber ? `Your bib number is ${data.bibNumber}` : 'Your bib number is coming soon', event),
   };
 }
 
-export function getPaymentReminderEmail(data: RegistrationData, daysMessage: string): { subject: string; html: string } {
-  const paymentUrl = `${WEBSITE_URL}/payment/${data.id}`;
+export function getPaymentReminderEmail(raw: RegistrationData, event: MailEvent, payUrl: string): { subject: string; html: string } {
+  const data = escapeFields(raw);
 
   const content = `
     <p style="margin: 0 0 5px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
@@ -56,11 +58,11 @@ export function getPaymentReminderEmail(data: RegistrationData, daysMessage: str
       Complete your payment, ${data.firstName}.
     </h2>
     <p style="margin: 0 0 4px; font-size: 15px; line-height: 1.65; color: ${C.textMuted};">
-      ${daysMessage} Your spot is reserved but won't be confirmed until payment is received.
+      Your registration is still pending payment. Your place is confirmed once the payment is received.
     </p>
 
     ${renderIdBlock('Amount Due', `KES ${data.totalAmount.toLocaleString()}`, 'Complete payment to secure your place', true)}
-    ${renderButton(paymentUrl, 'Complete Payment', true)}
+    ${renderButton(payUrl, 'Complete Payment', true)}
 
     <p style="margin: 0; font-size: 13px; color: ${C.textMuted}; line-height: 1.6;">
       Need help? Contact us at
@@ -68,12 +70,13 @@ export function getPaymentReminderEmail(data: RegistrationData, daysMessage: str
     </p>`;
 
   return {
-    subject: `Payment Pending — ${ride.name}`,
-    html: getEmailTemplate(content, 'Complete Your Registration', "Secure your spot — payment required."),
+    subject: `Payment Pending — ${event.name}`,
+    html: getEmailTemplate(content, 'Complete Your Registration', "Secure your spot — payment required.", event),
   };
 }
 
-export function getEventReminderEmail(data: RegistrationData, daysUntil: number): { subject: string; html: string } {
+export function getEventReminderEmail(raw: RegistrationData, daysUntil: number, event: MailEvent): { subject: string; html: string } {
+  const data = escapeFields(raw);
   type ReminderConfig = { eyebrow: string; heading: string; sub: string; preheader: string; checklist: string[] };
 
   const configs: Record<number, ReminderConfig> = {
@@ -130,9 +133,9 @@ export function getEventReminderEmail(data: RegistrationData, daysUntil: number)
       Hi <strong>${data.firstName}</strong> &mdash; ${cfg.sub}
     </p>
 
-    ${renderIdBlock('Your BIB Number', getNumericId(data.bibNumber ?? data.id), 'Present this at check-in')}
-    ${renderEventMeta(data)}
-    ${renderDetailsTable(data)}
+    ${renderIdBlock('Your BIB Number', bibText(data.bibNumber), 'Present this at check-in')}
+    ${renderEventMeta(data, event)}
+    ${renderDetailsTable(data, event)}
 
     <p style="margin: 20px 0 8px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
       font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">
@@ -146,14 +149,15 @@ export function getEventReminderEmail(data: RegistrationData, daysUntil: number)
     </p>`;
 
   return {
-    subject: `${cfg.eyebrow} — ${ride.name}`,
-    html: getEmailTemplate(content, cfg.eyebrow, cfg.preheader),
+    subject: `${cfg.eyebrow} — ${event.name}`,
+    html: getEmailTemplate(content, cfg.eyebrow, cfg.preheader, event),
   };
 }
 
 // --- RAFFLE EMAILS ---
 
-export function getRaffleConfirmationEmail(data: RaffleTicketData): { subject: string; html: string } {
+export function getRaffleConfirmationEmail(raw: RaffleTicketData, event: MailEvent): { subject: string; html: string } {
+  const data = { ...escapeFields(raw), ids: raw.ids.map(escapeHtml) };
   const ticketLabel = data.quantity === 1 ? 'Raffle Ticket' : `${data.quantity} Raffle Tickets`;
 
   // Build ticket code rows — one per ID
@@ -212,13 +216,13 @@ export function getRaffleConfirmationEmail(data: RaffleTicketData): { subject: s
     </p>`;
 
   return {
-    subject: `Raffle Entry Confirmed — ${ride.name}`,
-    html: getEmailTemplate(content, 'Raffle Entry Confirmed', `Your ticket ${data.quantity === 1 ? 'code is' : 'codes:'} ${data.ids.join(', ')}`),
+    subject: `Raffle Entry Confirmed — ${event.name}`,
+    html: getEmailTemplate(content, 'Raffle Entry Confirmed', `Your ticket ${data.quantity === 1 ? 'code is' : 'codes:'} ${data.ids.join(', ')}`, event),
   };
 }
-export type RafflePaymentReminderData = { firstName: string; email: string; ticketCount: number; totalAmount: number; profileUrl: string };
-export function getRafflePaymentReminderEmail(data: RafflePaymentReminderData): { subject: string; html: string } {
-  const profileUrl = data.profileUrl;
+export type RafflePaymentReminderData = { firstName: string; email: string; ticketCount: number; totalAmount: number; payUrl: string };
+export function getRafflePaymentReminderEmail(raw: RafflePaymentReminderData, event: MailEvent): { subject: string; html: string } {
+  const data = escapeFields(raw);
   const ticketText = data.ticketCount > 1 ? `${data.ticketCount} raffle tickets` : 'your raffle ticket';
 
   const content = `
@@ -235,15 +239,15 @@ export function getRafflePaymentReminderEmail(data: RafflePaymentReminderData): 
     </p>
 
     ${renderIdBlock('Total Amount Due', `KES ${data.totalAmount.toLocaleString()}`, 'Complete payment for all items to secure your entries', true)}
-    ${renderButton(profileUrl, 'View Profile & Pay Now', true)}
+    ${renderButton(raw.payUrl, 'Pay now', true)}
 
     <p style="margin: 24px 0 0; font-size: 13px; color: ${C.textMuted}; font-style: italic; text-align: center;">
         If you've already made this payment, please disregard this email. It can take a few minutes for the status to update.
     </p>`;
 
   return {
-    subject: `Complete your ${data.ticketCount > 1 ? 'raffle entries' : 'raffle entry'} - ${ride.name}`,
-    html: getEmailTemplate(content, 'Complete Your Raffle Entry', "Secure your raffle tickets — payment required."),
+    subject: `Complete your ${data.ticketCount > 1 ? 'raffle entries' : 'raffle entry'} - ${event.name}`,
+    html: getEmailTemplate(content, 'Complete Your Raffle Entry', "Secure your raffle tickets — payment required.", event),
   };
 }
  
@@ -345,9 +349,10 @@ export function getEnquiryAckEmail(_data: EnquiryData): { subject: string; html:
 
 // --- PREVIEW HELPER ---
 
-export function getTemplatePreview(type: EmailType): string {
+export function getTemplatePreview(type: EmailType, event: MailEvent): string {
   const sampleData: RegistrationData = {
-    id: 'BLITZ-1001',
+    id: 'sample',
+    bibNumber: '7001-3',
     firstName: 'John',
     lastName: 'Doe',
     email: 'john@example.com',
@@ -365,22 +370,21 @@ export function getTemplatePreview(type: EmailType): string {
   };
 
   switch (type) {
-    case 'confirmation': return getConfirmationEmail(sampleData).html;
-    case 'payment_reminder_periodic': return getPaymentReminderEmail(sampleData, "Your registration is still pending payment. Complete it to secure your spot.").html;
-    case 'reminder_7d': return getEventReminderEmail(sampleData, 7).html;
-    case 'reminder_1d': return getEventReminderEmail(sampleData, 1).html;
-    case 'reminder_day': return getEventReminderEmail(sampleData, 0).html;
+    case 'confirmation': return getConfirmationEmail(sampleData, event).html;
+    case 'payment_reminder_periodic': return getPaymentReminderEmail(sampleData, event, `${WEBSITE_URL}/pay/sample`).html;
+    case 'reminder_7d': return getEventReminderEmail(sampleData, 7, event).html;
+    case 'reminder_1d': return getEventReminderEmail(sampleData, 1, event).html;
+    case 'reminder_day': return getEventReminderEmail(sampleData, 0, event).html;
     case 'raffle_payment_reminder_periodic': {
       return getRafflePaymentReminderEmail({
         firstName: 'Jane',
         email: 'jane@example.com',
         ticketCount: 3,
         totalAmount: 3000,
-        profileUrl: `${WEBSITE_URL}/raffle/profile/email/jane%40example.com`
-      }).html;
+        payUrl: `${WEBSITE_URL}/raffle`,
+      }, event).html;
     }
-    default: return getConfirmationEmail(sampleData).html;
+    default: return getConfirmationEmail(sampleData, event).html;
   }
 }
 
-/** Removes line breaks (for email subjects). */

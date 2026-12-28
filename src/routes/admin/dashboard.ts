@@ -6,11 +6,15 @@ import { Router } from 'express';
 import { prisma } from '../../storage/prisma.js';
 import { requireAdmin } from '../../middleware/auth.js';
 import { yearParam } from '../../services/events.js';
-import { ageBands, byCircuit, dailyStats, hourly, PAID_RIDER, raffleTotals, recentActivity, registrationTotals } from '../../services/dashboardStats.js';
+import { ageBands, byCircuit, dailyStats, hourly, latestActivity, moneyReceived, PAID_RIDER, raffleTotals, recentActivity, registrationTotals } from '../../services/dashboardStats.js';
+import { paymentProblems, PROBLEM_KINDS } from '../../services/paymentProblems.js';
+import { lateRiders } from '../../services/registrations/adminList.js';
 
 export const adminDashboardRouter = Router();
 
 const GENDER_COLORS: Record<string, string> = { MALE: '#4caf50', FEMALE: '#f59e0b', OTHER: '#6b7280' };
+/** Most items one request for the latest activity may ask for. */
+const LATEST_MAX = 600;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const shortDate = (d: Date) => new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1).toLowerCase() : '');
@@ -23,7 +27,7 @@ adminDashboardRouter.get('/', requireAdmin, async (req, res) => {
         const now = new Date();
         const from = new Date(now.getTime() - 180 * DAY_MS); // 6 months; the client slices per chart
 
-        const [regs, raffle, staleUnpaid, checkouts, days, hours, ages, circuits, tshirts, genders, [recentRegs, recentPayments, recentRaffle]] = await Promise.all([
+        const [regs, raffle, staleUnpaid, checkouts, days, hours, ages, circuits, tshirts, genders, [recentRegs, recentPayments, recentRaffle], money, problems, latest, late, unmatchedPayments] = await Promise.all([
             registrationTotals(year),
             raffleTotals(year),
             prisma.registration.count({ where: { ...where, status: 'UNPAID', createdAt: { lt: new Date(now.getTime() - 2 * DAY_MS) } } }),
@@ -35,6 +39,11 @@ adminDashboardRouter.get('/', requireAdmin, async (req, res) => {
             prisma.registration.groupBy({ by: ['tshirtSize'], where: { ...where, status: { in: [...PAID_RIDER] } }, _count: true }),
             prisma.registration.groupBy({ by: ['gender'], where: { ...where, status: { in: [...PAID_RIDER] } }, _count: true }),
             recentActivity(year),
+            moneyReceived(year),
+            paymentProblems(year),
+            latestActivity(year),
+            lateRiders(year),
+            prisma.unmatchedCallback.count({ where: { success: true, resolvedAt: null } }),
         ]);
 
         const hourMap = new Map(hours.map(h => [h.hour, h.registrations]));
@@ -61,8 +70,8 @@ adminDashboardRouter.get('/', requireAdmin, async (req, res) => {
             ...recentRaffle.map(t => ({
                 type: 'RAFFLE',
                 title: `${cap(t.firstName)} ${cap(t.lastName)} bought raffle ticket`,
-                subtitle: `Ticket ${t.id} · KES ${raffle.priceFor(t.eventYear)}`,
-                amount: raffle.priceFor(t.eventYear),
+                subtitle: `Ticket ${t.id} · KES ${t.priceKes ?? 1000}`,
+                amount: t.priceKes ?? 1000,
                 status: t.state,
                 date: t.createdAt,
             })),
@@ -71,13 +80,13 @@ adminDashboardRouter.get('/', requireAdmin, async (req, res) => {
         res.json({
             year: year ?? null,
             summary: {
-                registrations: { total: regs.total, paid: regs.paid, unpaid: regs.unpaid, cancelled: regs.cancelled, complimentary: regs.complimentary },
+                registrations: { total: regs.total, paid: regs.paid, unpaid: regs.unpaid, cancelled: regs.cancelled, complimentary: regs.complimentary, late },
                 raffle: { total: raffle.total, paid: raffle.paid, revenue: raffle.revenue },
                 revenue: regs.revenue + raffle.revenue,
                 registrationRevenue: regs.revenue,
                 pulse: { staleUnpaid, avgPerDay: Math.round(regs.total / 30) || 0 },
             },
-            dailyStats: days.map(d => ({ date: shortDate(d.date), revenue: Number(d.revenue), registrations: d.registrations, paid: d.paid })),
+            dailyStats: days.map(d => ({ day: d.date.toISOString().slice(0, 10), date: shortDate(d.date), revenue: Number(d.revenue), registrations: d.registrations, paid: d.paid, unpaid: d.unpaid, cancelled: d.cancelled })),
             statusTrend: days.map(d => ({ date: shortDate(d.date), paid: d.paid, unpaid: d.unpaid, cancelled: d.cancelled })),
             hourlyIntensity: Array.from({ length: 24 }, (_, h) => ({ hour: `${h.toString().padStart(2, '0')}:00`, registrations: hourMap.get(h) || 0 })),
             ageDistribution: ages,
@@ -105,9 +114,27 @@ adminDashboardRouter.get('/', requireAdmin, async (req, res) => {
             byCircuit: circuits.byCircuit,
             revenueByCircuit: circuits.revenueByCircuit,
             activityFeed,
+            circuits: circuits.circuits,
+            money,
+            paymentProblems: PROBLEM_KINDS.map(kind => ({ kind, count: problems.filter(p => p.kind === kind).length })),
+            /** M-Pesa money for a reference we do not know (GET /admin/payments/unmatched). */
+            unmatchedPayments,
+            latest,
         });
     } catch (error) {
         console.error('Dashboard Stats error:', error);
         res.status(500).json({ error: { code: 'INTERNAL', message: 'Failed to fetch dashboard statistics' } });
+    }
+});
+
+/** GET /api/v1/admin/dashboard/latest[?year=2027&take=45]: the newest entries and payments, for "Load more". */
+adminDashboardRouter.get('/latest', requireAdmin, async (req, res) => {
+    try {
+        const asked = Number(req.query.take);
+        const take = Number.isInteger(asked) && asked > 0 ? Math.min(asked, LATEST_MAX) : undefined;
+        res.json({ latest: await latestActivity(yearParam(req.query.year), take) });
+    } catch (error) {
+        console.error('Latest activity error:', error);
+        res.status(500).json({ error: { code: 'INTERNAL', message: 'Failed to fetch the latest activity' } });
     }
 });

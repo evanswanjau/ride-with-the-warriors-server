@@ -1,11 +1,13 @@
 import { Router } from 'express';
-import type { Prisma } from '../../generated/client/index.js';
 import { randomUUID } from 'crypto';
+import { z } from 'zod';
 import { prisma } from '../../storage/prisma.js';
 import { requireAdmin, AuthenticatedRequest } from '../../middleware/auth.js';
+import { assignMissingBibs } from '../../services/numbering.js';
+import { zodToApiError } from '../../validation/zodError.js';
 import { getPricingCategories } from '../../services/pricing.js';
 import { generateBibPdf, BibEntry } from '../../services/bibPdfService.js';
-import { yearParam } from '../../services/events.js';
+import { registrationOrder, registrationWhere, type ListQuery } from '../../services/registrations/adminList.js';
 import { bibSiteUrl } from '../../utils/siteUrl.js';
 
 export const adminBibsRouter = Router();
@@ -30,57 +32,35 @@ setInterval(() => {
     }
 }, 60_000);
 
-// ── Shared filter → bibs helper ───────────────────────────────────────────────
-async function buildBibs(query: Record<string, unknown>): Promise<{ bibs: BibEntry[]; filename: string } | { error: string; code: string }> {
-    const { circuitId, type, status, category, isMilitary, dateFrom } = query;
-
-    // Only rows that have been paid (or made complementary) have a bib to print.
-    const where: Prisma.RegistrationWhereInput = { bibNumber: { not: null } };
-    // ?year=2027 prints one event's bibs (bib numbers start again each year).
-    const year = yearParam(query.year);
-    if (year) where.eventYear = year;
-    // Circuit, type and team name are the entry's.
-    if (circuitId || type) where.registrationGroup = { ...(circuitId ? { circuitId: String(circuitId) } : {}), ...(type ? { type: String(type) } : {}) };
-    if (status)    where.status = status as Prisma.RegistrationWhereInput['status'];
-    if (category)  where.category = category as string;
-    if (isMilitary !== undefined && isMilitary !== '') {
-        where.isMilitary = isMilitary === 'true';
-    }
-    if (dateFrom) {
-        const from = new Date(String(dateFrom));
-        if (!isNaN(from.getTime())) where.createdAt = { gte: from };
-    }
-
-    const regsRaw = await prisma.registration.findMany({
-        where,
-        orderBy: [{ category: 'asc' }, { bibNumber: 'asc' }],
+// ── Filters → bibs ────────────────────────────────────────────────────────────
+/** The bibs of the riders the Bibs page lists: the same filters and order (services/registrations/adminList.ts). */
+async function buildBibs(query: ListQuery): Promise<{ bibs: BibEntry[]; filename: string } | { error: string; code: string }> {
+    const riders = await prisma.registration.findMany({
+        where: registrationWhere({ ...query, bib: 'true' }),
+        orderBy: registrationOrder({ ...query, sort: query.sort ?? 'category' }),
         select: { bibNumber: true, firstName: true, lastName: true, category: true, eventYear: true, registrationGroup: { select: { circuitId: true, type: true, teamName: true } } },
-        take: 5000,
     });
+    if (!riders.length) return { error: 'No bibs match the current filters.', code: 'NOT_FOUND' };
 
-    if (!regsRaw.length) return { error: 'No registrations match the current filters.', code: 'NOT_FOUND' };
+    // A category's colour is its year's.
+    const years = [...new Set(riders.map(r => r.eventYear))];
+    const categories = new Map(await Promise.all(years.map(async y => [y, await getPricingCategories(y)] as const)));
 
-    const pricingCats = await getPricingCategories();
-
-    const bibs: BibEntry[] = regsRaw.map((reg) => ({
+    const bibs: BibEntry[] = riders.map((reg) => ({
         id:        reg.bibNumber as string,
         firstName: reg.firstName || '',
         lastName:  reg.lastName  || '',
         category:  reg.category  || '',
-        hexColor:  pricingCats.find(
+        hexColor:  categories.get(reg.eventYear)?.find(
             (c) => c.categoryName === reg.category && c.circuitId === reg.registrationGroup?.circuitId
         )?.hexColor || '#000000',
         circuitId: reg.registrationGroup?.circuitId || '',
         teamName:  reg.registrationGroup?.teamName || null,
         type:      reg.registrationGroup?.type || 'individual',
+        eventYear: reg.eventYear,
     }));
 
-    const statusLabel  = status === 'PAID' ? 'Paid' : status === 'UNPAID' ? 'Unpaid' : 'All';
-    const categorySlug = category ? `_${String(category).replace(/[^a-zA-Z0-9]+/g, '_')}` : '';
-    const date         = new Date().toISOString().split('T')[0];
-    const filename     = `RWTW_Bibs${categorySlug}_${statusLabel}_${date}.pdf`;
-
-    return { bibs, filename };
+    return { bibs, filename: `RWTW_Bibs_${new Date().toISOString().split('T')[0]}.pdf` };
 }
 
 // ── POST /generate/start — kick off async generation, return jobId ────────────
@@ -171,4 +151,15 @@ adminBibsRouter.get('/generate/download/:jobId', requireAdmin, (req: Authenticat
 
     // Free memory after download
     jobs.delete(jobId);
+});
+
+// Riders with a place and no bib get theirs (the list shows them with ?bib=missing).
+adminBibsRouter.post('/assign-missing', requireAdmin, async (req: AuthenticatedRequest, res, next) => {
+    try {
+        const body = z.object({ year: z.number().int().min(2020).max(2100) }).strict().safeParse(req.body ?? {});
+        if (!body.success) return res.status(400).json(zodToApiError(body.error));
+        res.json(await assignMissingBibs(body.data.year));
+    } catch (err) {
+        next(err);
+    }
 });

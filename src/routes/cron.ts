@@ -7,10 +7,10 @@ import { timingSafeEqual } from 'crypto';
 import { expireStalePayments } from '../services/payments.js';
 import { cleanupExpiredLogins } from '../services/cleanup.js';
 import { processOutbox, cleanupNotifications } from '../services/outbox.js';
-import { finishPaidEntries } from '../services/payments.js';
+import { finishPaidItems } from '../services/payments.js';
 import { reconcilePayments } from '../services/reconciliation.js';
 import { smsService } from '../services/smsService.js';
-import { runScheduledTasks } from '../services/reminderScheduler.js';
+import { runReminders } from '../services/reminderScheduler.js';
 import { messagingDisabled } from '../utils/messaging.js';
 
 export const cronRouter = Router();
@@ -36,7 +36,7 @@ cronRouter.get('/daily', requireCronSecret, async (_req, res, next) => {
         const notifications = await cleanupNotifications();
         const smsCredit = await smsService.checkCredit();
         // Safety net in case the every-minute outbox job is not scheduled.
-        const finishedEntries = await finishPaidEntries();
+        const finishedEntries = await finishPaidItems();
         const outbox = await processOutbox();
         console.log(`[Cron] daily: expired ${expired} payment prompt(s); removed ${cleaned.otpCodes} code(s), ${cleaned.userSessions} rider session(s), ${cleaned.adminSessions} admin session(s), ${notifications} old notification(s)`);
         res.json({ expired, ...cleaned, notificationsRemoved: notifications, smsCredit, finishedEntries, outbox });
@@ -73,7 +73,7 @@ cronRouter.get('/expire-payments', requireCronSecret, async (_req, res, next) =>
 cronRouter.get('/notifications', requireCronSecret, async (_req, res, next) => {
     try {
         // A paid entry left unpaid by a settle that stopped half way is finished first.
-        const finishedEntries = await finishPaidEntries();
+        const finishedEntries = await finishPaidItems();
         // cron-job.org stops waiting after 30 seconds; what is left goes out a minute later.
         res.json({ ...await processOutbox({ budgetMs: 20_000 }), finishedEntries });
     } catch (err) {
@@ -107,7 +107,7 @@ cronRouter.get('/reminders', requireCronSecret, async (_req, res, next) => {
         if (messagingDisabled()) {
             return res.json({ skipped: 'MESSAGING_DISABLED' });
         }
-        await runScheduledTasks();
+        await runReminders();
         res.json({ ran: true });
     } catch (err) {
         next(err);

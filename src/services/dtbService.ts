@@ -1,5 +1,4 @@
 
-import { randomUUID } from 'crypto';
 import { Agent, fetch as undiciFetch } from 'undici';
 
 /**
@@ -26,13 +25,19 @@ const insecureAgent = process.env.DTB_INSECURE === 'true'
     ? new Agent({ connect: { rejectUnauthorized: false } })
     : null;
 
+const DTB_TIMEOUT_MS = 30_000;
+
 function dtbFetch(url: string, init: RequestInit): Promise<Response> {
-    if (!insecureAgent) return fetch(url, init);
-    return undiciFetch(url, { ...(init as object), dispatcher: insecureAgent } as never) as unknown as Promise<Response>;
+    // Never wait on the bank for ever: a rider is waiting for this answer.
+    const signal = AbortSignal.timeout(DTB_TIMEOUT_MS);
+    if (!insecureAgent) return fetch(url, { ...init, signal });
+    return undiciFetch(url, { ...(init as object), signal, dispatcher: insecureAgent } as never) as unknown as Promise<Response>;
 }
 
 
 interface DTBStkPushInitiation {
+    /** Our reference: saved on the Payment before this is called, and sent back in the callback. */
+    reference: string;
     registrationId: string;
     amount: number;
     phoneNumber: string;
@@ -70,6 +75,8 @@ export interface DtbBody {
 
 interface DTBPaymentResponse {
     success: boolean;
+    /** The bank may have sent the prompt all the same (a timeout, a broken reply). */
+    unclear?: boolean;
     transactionReference?: string;
     message?: string;
     rawResponse?: DtbBody;
@@ -227,8 +234,7 @@ export const dtbService = {
         }
 
         try {
-            // Generate a unique reference per attempt so DTB never rejects with "duplicate externalReference"
-            const txRef = randomUUID();
+            const txRef = details.reference;
 
             const payload = {
                 TransactionRef: txRef,
@@ -260,6 +266,7 @@ export const dtbService = {
                 console.error('[DTB Service] STK Push Response was not valid JSON:', responseText);
                 return {
                     success: false,
+                    unclear: true,
                     message: `Invalid response from bank: ${responseText.slice(0, 100)}`
                 };
             }
@@ -269,14 +276,15 @@ export const dtbService = {
                 console.error('[DTB Service] STK Push Failed:', JSON.stringify(data));
                 return {
                     success: false,
+                    // Their server broke while handling it: it may have gone out.
+                    unclear: response.status >= 500,
                     message: data.ResponseDescription || data.message || 'Failed to trigger M-Pesa prompt.'
                 };
             }
 
             // DTB Fiorano returns externalReference (= the txRef UUID we sent as TransactionRef)
             const isAccepted = data.status === 'SUCCESS' || data.responseCode === '200';
-            // Prefer what DTB echoes back; fall back to what we generated
-            const ref = data.externalReference || txRef || data.CheckoutRequestID || data.MerchantRequestID || data.id;
+            const ref = data.externalReference || txRef;
 
             return {
                 success: isAccepted,
@@ -289,6 +297,7 @@ export const dtbService = {
             console.error('[DTB Service] STK Push Error:', error);
             return {
                 success: false,
+                unclear: true,
                 message: 'Connection error with DTB Payment Gateway.'
             };
         }

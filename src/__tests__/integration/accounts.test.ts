@@ -93,7 +93,7 @@ describe.skipIf(!hasDb)('Participant accounts', () => {
         delete process.env.RAFFLE_OPEN;
         const s = await request.post('/api/v1/auth/start').send({ identifier: 'c@example.com', firstName: 'C', lastName: 'D' });
         const token = (await request.post('/api/v1/auth/verify').send({ identifier: 'c@example.com', code: s.body.devCode })).body.token;
-        expect((await request.post('/api/v1/registrations').set('Authorization', `Bearer ${token}`).send({})).status).toBe(403);
+        expect((await request.put('/api/v1/entries/draft').set('Authorization', `Bearer ${token}`).send({ circuitId: 'recon', type: 'individual' })).status).toBe(403);
         expect((await request.post('/api/v1/raffle').set('Authorization', `Bearer ${token}`).send({ idNumber: '1234', quantity: 1 })).status).toBe(403);
     });
 });

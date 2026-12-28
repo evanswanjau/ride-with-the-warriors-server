@@ -104,11 +104,13 @@ export async function editProfile(
     client: Pick<Prisma.TransactionClient, 'riderProfile'>,
     profile: RiderProfile,
     input: ProfileChanges,
+    /** An admin's correction may change the ID number. */
+    opts: { anyId?: boolean } = {},
 ): Promise<{ profile: RiderProfile; changed: Record<string, { from: unknown; to: unknown }> } | null> {
     const data = { ...input };
     if (data.idNumber !== undefined) {
         data.idNumber = normaliseIdNumber(data.idNumber) || null;
-        if (profile.idNumber && data.idNumber !== profile.idNumber) throw new ProfileEditError(400, 'ID_LOCKED', ID_LOCKED_MESSAGE);
+        if (!opts.anyId && profile.idNumber && data.idNumber !== profile.idNumber) throw new ProfileEditError(400, 'ID_LOCKED', ID_LOCKED_MESSAGE);
     }
     const before = profile as unknown as Record<string, unknown>;
     const changed = Object.fromEntries(Object.entries(data).filter(([k, v]) => v !== undefined && !sameValue(before[k], v)));
@@ -124,4 +126,25 @@ export async function editProfile(
     }
     const updated = await client.riderProfile.update({ where: { id: profile.id }, data: { ...changed, matchKey } });
     return { profile: updated, changed: Object.fromEntries(Object.keys(changed).map(k => [k, { from: before[k] ?? null, to: changed[k] ?? null }])) };
+}
+
+/**
+ * An admin's correction of an entry reaches the saved rider too, so next year starts from the right
+ * details. Only fields that still say what the entry said: a detail the rider changed since is theirs.
+ */
+export async function correctProfile(client: Pick<Prisma.TransactionClient, 'riderProfile'>, before: { riderProfileId: string | null; dob: string | null } & Record<string, unknown>, changes: Record<string, unknown>) {
+    const profile = before.riderProfileId ? await client.riderProfile.findUnique({ where: { id: before.riderProfileId } }) : null;
+    if (!profile) return;
+    const now = profile as unknown as Record<string, unknown>;
+    const input: Record<string, unknown> = {};
+    for (const [key, to] of Object.entries(changes)) {
+        const [was, next] = key === 'dob' ? [parseDob(before.dob), parseDob(to as string | null)] : [before[key], to];
+        if (key in now && sameValue(now[key], key === 'idNumber' ? normaliseIdNumber(was as string | null) || null : was)) input[key] = next;
+    }
+    try {
+        await editProfile(client, profile, input as ProfileChanges, { anyId: true });
+    } catch (err) {
+        // Now the same person as another saved rider of the account: the entry is corrected, both stay.
+        if (!(err instanceof ProfileEditError)) throw err;
+    }
 }

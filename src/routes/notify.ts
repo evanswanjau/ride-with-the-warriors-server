@@ -3,6 +3,7 @@ import { publicFormIpLimiter, publicFormLimiter } from '../middleware/rateLimit.
 import { z } from 'zod';
 import { prisma } from '../storage/prisma.js';
 import { requireAdmin } from '../middleware/auth.js';
+import { yearParam } from '../services/events.js';
 import { notifyEventYear } from '../services/eventYears.js';
 
 export const notifyRouter = Router();
@@ -15,15 +16,16 @@ const subscribeSchema = z.object({
 // POST /api/v1/notify — store an interest email
 notifyRouter.post('/', publicFormIpLimiter, publicFormLimiter, async (req, res, next) => {
     try {
-        const { email, firstName } = subscribeSchema.parse(req.body);
+        const { email: typed, firstName } = subscribeSchema.parse(req.body);
+        const email = typed.toLowerCase();
+        const eventYear = await notifyEventYear();
 
-        const result = await prisma.notifyInterest.upsert({
+        await prisma.notifyInterest.upsert({
             where: { email },
-            update: { firstName: firstName ?? undefined },
-            create: { email, firstName: firstName ?? null, eventYear: await notifyEventYear() },
+            // Asked again: it is the coming event they want to hear about now.
+            update: { firstName: firstName ?? undefined, eventYear },
+            create: { email, firstName: firstName ?? null, eventYear },
         });
-
-        console.log(`[notify] 2027 interest captured: ${email} (id: ${result.id})`);
 
         res.json({ success: true });
     } catch (error) {
@@ -37,14 +39,15 @@ notifyRouter.post('/', publicFormIpLimiter, publicFormLimiter, async (req, res, 
     }
 });
 
-// GET /api/v1/admin/notify — list all collected emails (admin only)
+// GET /api/v1/admin/notify — everyone who asked to be told when registration opens; ?year for one event (admin only)
 export const adminNotifyRouter = Router();
 
-adminNotifyRouter.get('/', requireAdmin, async (_req, res, next) => {
+adminNotifyRouter.get('/', requireAdmin, async (req, res, next) => {
     try {
         const entries = await prisma.notifyInterest.findMany({
+            where: { eventYear: yearParam(req.query.year) },
             orderBy: { createdAt: 'desc' },
-            select: { id: true, email: true, firstName: true, createdAt: true },
+            select: { id: true, email: true, firstName: true, eventYear: true, createdAt: true },
         });
         res.json({ total: entries.length, entries });
     } catch (error) {

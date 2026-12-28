@@ -1,12 +1,14 @@
+import { randomUUID } from 'crypto';
 import { Router } from 'express';
 import { requireAdmin, requireRole } from '../../middleware/auth.js';
 import { prisma } from '../../storage/prisma.js';
-import { sendConfirmationEmail, verifyEmailConnection, sendEmail, sendBulkCustomEmail } from '../../services/emailService.js';
+import { verifyEmailConnection, sendEmail } from '../../services/emailService.js';
 import { getTemplatePreview } from '../../services/emailTemplates.js';
-import type { EmailType } from '../../services/emailLayout.js';
-import { triggerReminderCheck } from '../../services/reminderScheduler.js';
+import { mailEvent, type EmailType } from '../../services/emailLayout.js';
+import { runReminders } from '../../services/reminderScheduler.js';
+import { PAID_STATUSES } from '../../services/registrations/entries.js';
 import { smsService } from '../../services/smsService.js';
-import { yearParam } from '../../services/events.js';
+import { GROUPS, MODES, planMessage, sendPlan, type BulkRequest, type Group, type Mode } from '../../services/bulkMessages.js';
 
 export const emailRouter = Router();
 
@@ -14,7 +16,7 @@ export const emailRouter = Router();
 emailRouter.use(requireAdmin);
 
 // Preview email templates (returns HTML)
-emailRouter.get('/preview/:type', (req, res) => {
+emailRouter.get('/preview/:type', async (req, res, next) => {
     const { type } = req.params;
     const validTypes = ['confirmation', 'payment_reminder_periodic', 'reminder_7d', 'reminder_1d', 'reminder_day', 'raffle_payment_reminder_periodic'];
 
@@ -22,9 +24,13 @@ emailRouter.get('/preview/:type', (req, res) => {
         return res.status(400).json({ error: `Invalid type. Valid types: ${validTypes.join(', ')}` });
     }
 
-    const html = getTemplatePreview(type as EmailType);
-    res.setHeader('Content-Type', 'text/html');
-    res.send(html);
+    try {
+        const html = getTemplatePreview(type as EmailType, await mailEvent());
+        res.setHeader('Content-Type', 'text/html');
+        res.send(html);
+    } catch (error) {
+        next(error);
+    }
 });
 
 // Test email connection
@@ -46,7 +52,7 @@ emailRouter.get('/test-connection', async (_req, res) => {
 // Manually trigger reminder check
 emailRouter.post('/trigger-reminders', requireRole('super_admin'), async (_req, res) => {
     try {
-        await triggerReminderCheck();
+        await runReminders();
         res.json({ ok: true, message: 'Reminder check triggered' });
     } catch (error) {
         res.status(500).json({
@@ -67,44 +73,6 @@ emailRouter.get('/sms-balance', async (_req, res) => {
             ok: true,
             ...balanceData
         });
-    } catch (error) {
-        res.status(500).json({
-            ok: false,
-            error: error instanceof Error ? error.message : 'Unknown error'
-        });
-    }
-});
-
-// Send test confirmation email to a specific registration
-emailRouter.post('/send-confirmation/:registrationId', async (req, res) => {
-    try {
-        const { registrationId } = req.params;
-
-        const registration = await prisma.registration.findUnique({
-            where: { id: registrationId },
-        });
-
-        if (!registration) {
-            return res.status(404).json({ ok: false, error: 'Registration not found' });
-        }
-
-        if (!registration.email) {
-            return res.status(400).json({ ok: false, error: 'Registration has no email' });
-        }
-
-        const sent = await sendConfirmationEmail({
-            id: registration.id,
-            bibNumber: registration.bibNumber,
-            firstName: registration.firstName,
-            lastName: registration.lastName,
-            email: registration.email,
-            circuitId: registration.circuitId,
-            totalAmount: registration.totalAmount,
-            status: registration.status,
-            category: registration.category || undefined,
-        });
-
-        res.json({ ok: sent, message: sent ? 'Email queued' : 'Failed to queue email' });
     } catch (error) {
         res.status(500).json({
             ok: false,
@@ -162,6 +130,10 @@ emailRouter.post('/resend/:registrationId', async (req, res) => {
             return res.status(400).json({ ok: false, error: 'Registration has no email address' });
         }
 
+        if (!PAID_STATUSES.includes(registration.status)) {
+            return res.status(409).json({ ok: false, error: 'This rider has not paid, so there is nothing to confirm yet' });
+        }
+
         // Delete any existing log so sendEmail won't skip it
         await prisma.emailLog.deleteMany({
             where: { registrationId: registrationId, type: 'confirmation' },
@@ -169,6 +141,7 @@ emailRouter.post('/resend/:registrationId', async (req, res) => {
 
         const sent = await sendEmail(registrationId, 'confirmation', {
             id: registration.id,
+            eventYear: registration.eventYear,
             bibNumber: registration.bibNumber,
             firstName: registration.firstName,
             lastName: registration.lastName,
@@ -201,162 +174,72 @@ emailRouter.post('/resend/:registrationId', async (req, res) => {
     }
 });
 
-// ── Admin: Send Unified Bulk Communications ──
-emailRouter.post('/bulk-send', requireRole('super_admin'), async (req, res) => {
+// ── Communications page: who gets it, the preview, and the real send (services/bulkMessages.ts) ──
+
+/** The request in one shape, or what is wrong with it. */
+function bulkRequest(body: Record<string, unknown> = {}): BulkRequest | string {
+    const { mode, targetEntity, message, subject, filters } = body;
+    if (!MODES.includes(mode as Mode)) return 'Choose SMS, email or both';
+    if (!GROUPS.includes(targetEntity as Group)) return 'Choose who gets the message';
+    return {
+        ...body,
+        mode: mode as Mode,
+        targetEntity: targetEntity as Group,
+        filters: filters && typeof filters === 'object' ? (filters as BulkRequest['filters']) : undefined,
+        message: typeof message === 'string' ? message.trim() : '',
+        subject: typeof subject === 'string' ? subject.trim() : '',
+    };
+}
+
+// How many people the choice reaches. Takes the same body as bulk-send; the message may be only its {names}.
+emailRouter.post('/recipients', requireRole('super_admin'), async (req, res, next) => {
     try {
-        const { mode, targetEntity, targetStatus, message, subject, customPhones, customEmails, csvRecipients, testMode } = req.body;
-        if (!message) return res.status(400).json({ ok: false, error: 'Message is required' });
-        if ((mode === 'email' || mode === 'both') && !subject) return res.status(400).json({ ok: false, error: 'Subject is required for email' });
-
-        type Recipient = {
-            firstName?: string;
-            lastName?: string;
-            name: string;
-            phone?: string;
-            email?: string;
-            bibNumber?: string;
-            entityId: string;
-        };
-
-        const getFirstName = (r: Recipient) => r.firstName || r.name.split(' ')[0] || '';
-        const getLastName = (r: Recipient) => r.lastName || r.name.split(' ').slice(1).join(' ') || '';
-
-        const compileMessage = (r: Recipient) => message
-            .replace(/{firstName}/g, getFirstName(r))
-            .replace(/{lastName}/g, getLastName(r))
-            .replace(/{bibNumber}/g, r.bibNumber || '');
-
-        let finalRecipients: Recipient[] = [];
-
-        if (targetEntity === 'csv') {
-            const list = Array.isArray(csvRecipients) ? csvRecipients : [];
-            if (list.length === 0) {
-                return res.status(400).json({ ok: false, error: 'CSV recipients are required. Upload a CSV with firstName and email columns.' });
-            }
-            finalRecipients = list.map((r: { firstName?: string; lastName?: string; email?: string; phone?: string }, i: number) => {
-                const firstName = (r.firstName || '').trim();
-                const lastName = (r.lastName || '').trim();
-                const email = (r.email || '').trim().toLowerCase();
-                return {
-                    firstName,
-                    lastName,
-                    name: [firstName, lastName].filter(Boolean).join(' ') || 'Friend',
-                    email: email || undefined,
-                    phone: (r.phone || '').trim() || undefined,
-                    bibNumber: '',
-                    entityId: `csv-${i}`,
-                };
-            });
-        } else if (targetEntity === 'custom') {
-            const phonesList = (customPhones || '').split(',').map((p: string) => p.trim()).filter(Boolean);
-            const emailsList = (customEmails || '').split(',').map((e: string) => e.trim()).filter(Boolean);
-
-            const maxLen = Math.max(phonesList.length, emailsList.length);
-            for (let i = 0; i < maxLen; i++) {
-                finalRecipients.push({
-                    name: 'Custom User',
-                    phone: phonesList[i] || undefined,
-                    email: emailsList[i] || undefined,
-                    bibNumber: '',
-                    entityId: `custom-${i}`
-                });
-            }
-        } else {
-            const whereClause: { status?: 'PAID' | 'UNPAID'; eventYear?: number } = {};
-            // body.year: only that event's riders, ticket buyers or donors (every year when absent).
-            const year = yearParam(req.body?.year);
-            if (year) whereClause.eventYear = year;
-            if (targetStatus === 'paid') whereClause.status = 'PAID';
-            else if (targetStatus === 'unpaid') whereClause.status = 'UNPAID';
-
-            if (targetEntity === 'cyclist') {
-                const regs = await prisma.registration.findMany({ where: whereClause, select: { id: true, bibNumber: true, firstName: true, lastName: true, phoneNumber: true, email: true } });
-                finalRecipients = regs.map(r => ({
-                    firstName: r.firstName,
-                    lastName: r.lastName,
-                    name: `${r.firstName} ${r.lastName}`.trim(),
-                    phone: r.phoneNumber || undefined,
-                    email: r.email || undefined,
-                    bibNumber: r.bibNumber || '',
-                    entityId: r.id
-                }));
-            } else if (targetEntity === 'raffle') {
-                const raffles = await prisma.raffleTicket.findMany({ where: whereClause, select: { id: true, ticketNumber: true, firstName: true, lastName: true, phoneNumber: true, email: true } });
-                finalRecipients = raffles.map(r => ({
-                    firstName: r.firstName,
-                    lastName: r.lastName,
-                    name: `${r.firstName} ${r.lastName}`.trim(),
-                    phone: r.phoneNumber || undefined,
-                    email: r.email || undefined,
-                    bibNumber: r.ticketNumber || '',
-                    entityId: r.id
-                }));
-            } else if (targetEntity === 'donor') {
-                // Donors have name, email, phone. 
-                const donors = await prisma.donation.findMany({ where: whereClause, select: { id: true, name: true, email: true, phone: true } });
-                finalRecipients = donors.map(d => ({
-                    name: d.name || 'Donor',
-                    phone: d.phone || undefined,
-                    email: d.email || undefined,
-                    bibNumber: '',
-                    entityId: d.id
-                }));
-            }
-        }
-
-        const validRecipients = finalRecipients.filter(r => {
-            if (mode === 'sms') return Boolean(r.phone);
-            if (mode === 'email') return Boolean(r.email);
-            if (mode === 'both') return Boolean(r.phone) || Boolean(r.email);
-            return false;
-        });
-
-        if (testMode) {
-            const sample = validRecipients.slice(0, 5).map(r => ({
-                name: r.name,
-                contact: mode === 'sms' ? r.phone : mode === 'email' ? r.email : `${r.phone || 'N/A'} / ${r.email || 'N/A'}`,
-                compiledMessage: compileMessage(r),
-            }));
-            return res.json({ ok: true, recipientsCount: validRecipients.length, sampleRecipients: sample });
-        }
-
-        let smsSuccess = 0;
-        let smsFail = 0;
-        let emailSuccess = 0;
-        let emailFail = 0;
-
-        if (mode === 'sms' || mode === 'both') {
-            for (const r of validRecipients.filter(r => Boolean(r.phone))) {
-                const compiledMessage = compileMessage(r);
-                const result = await smsService.sendSMS([r.phone!], compiledMessage);
-                smsSuccess += result.successCount;
-                smsFail += result.failedCount;
-            }
-        }
-
-        if (mode === 'email' || mode === 'both') {
-            const emailTargets = validRecipients.filter(r => Boolean(r.email)).map(r => ({
-                email: r.email!,
-                firstName: getFirstName(r),
-                lastName: getLastName(r),
-                bibNumber: r.bibNumber,
-                message: compileMessage(r),
-            }));
-            // We need a way to pass the custom message to sendBulkCustomEmail
-            const eResult = await sendBulkCustomEmail(emailTargets, subject);
-            emailSuccess = eResult.successCount;
-            emailFail = eResult.failedCount;
-        }
-
-        res.json({
-            ok: true,
-            message: 'Communication broadcast complete',
-            recipientsCount: validRecipients.length,
-            smsStats: { success: smsSuccess, failed: smsFail },
-            emailStats: { success: emailSuccess, failed: emailFail }
-        });
+        const request = bulkRequest(req.body);
+        if (typeof request === 'string') return res.status(400).json({ ok: false, error: request });
+        res.json({ ok: true, ...(await planMessage(request)).numbers });
     } catch (error) {
-        res.status(500).json({ ok: false, error: error instanceof Error ? error.message : 'Unknown error' });
+        next(error);
     }
 });
 
+/**
+ * A preview unless testMode is false. The preview answers with `check` (a fingerprint of every
+ * message) and `sendId`; the real send must bring both back, and is refused when the people or
+ * the texts are no longer the ones that were previewed.
+ */
+emailRouter.post('/bulk-send', requireRole('super_admin'), async (req, res, next) => {
+    try {
+        const request = bulkRequest(req.body);
+        if (typeof request === 'string') return res.status(400).json({ ok: false, error: request });
+        if (!request.message) return res.status(400).json({ ok: false, error: 'Write a message' });
+        if (request.mode !== 'sms' && !request.subject) return res.status(400).json({ ok: false, error: 'Write a subject for the email' });
+
+        const plan = await planMessage(request);
+        if (req.body.testMode !== false) {
+            return res.json({
+                ok: true,
+                ...plan.numbers,
+                check: plan.check,
+                sendId: randomUUID(),
+                sampleRecipients: plan.receivers.slice(0, 5).map(r => ({
+                    id: r.person.id, name: r.person.name, phone: r.phone, email: r.email,
+                    subject: r.email ? r.subject : null, compiledMessage: r.text,
+                })),
+            });
+        }
+
+        const { check, sendId } = req.body;
+        if (typeof check !== 'string' || typeof sendId !== 'string' || !/^[\w-]{16,64}$/.test(sendId)) {
+            return res.status(400).json({ ok: false, error: 'Preview the message before sending it' });
+        }
+        if (check !== plan.check) {
+            return res.status(409).json({ ok: false, error: 'The list of people changed since the preview, so nothing was sent. Preview it again.' });
+        }
+        if (plan.receivers.length === 0) return res.status(400).json({ ok: false, error: 'Nobody would get this message' });
+
+        const stats = await sendPlan(plan, sendId);
+        res.json({ ok: true, ...plan.numbers, ...stats });
+    } catch (error) {
+        next(error);
+    }
+});

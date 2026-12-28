@@ -3,11 +3,11 @@
  *
  * - enqueue() inserts a PENDING row and returns. Nothing is sent inside the request
  *   (or the payment callback) that caused it.
- * - processOutbox() is the worker. It runs from GET /api/cron/notifications (Vercel Cron,
- *   every minute), from node-cron on a long-running local server, and on demand from the
- *   admin API. Each row is claimed with a conditional update (PENDING -> SENDING), so two
+ * - processOutbox() is the worker. It runs every minute on the server (services/jobs.ts), from
+ *   GET /api/cron/notifications, and on demand from the admin API. It sends SEND_TOGETHER
+ *   messages at a time; messages to everyone ("bulk") wait until the others are out. Each row is claimed with a conditional update (PENDING -> SENDING), so two
  *   workers never send the same row.
- * - A failed send is retried after 1 min, 5 min, 30 min, 2 h; after MAX_ATTEMPTS the row
+ * - A failed send is retried after 1 min, 5 min, 30 min, 2 h, 6 h, 12 h; after MAX_ATTEMPTS the row
  *   is FAILED and shows up in GET /api/v1/admin/notifications.
  * - dedupeKey is unique: queuing the same key twice keeps the first row and sends once.
  *   Use a stable key for anything a retry or a duplicate callback could trigger again
@@ -18,6 +18,9 @@
  *   with the normal retry delays.
  * - sendNow() is for login codes: it sends at once (codes expire in 10 minutes) and
  *   records the row with a redacted payload, so the code is never stored.
+ * - Links that open something without a password (LINK below) are hidden from admins and
+ *   forgotten once the message is sent.
+ * - expiresAt: a message that makes no sense later ("the ride is tomorrow") is not sent after it.
  * - MESSAGING_DISABLED=true: rows are still written, but end as SUPPRESSED and nothing
  *   leaves the server.
  */
@@ -37,8 +40,13 @@ export type EmailPayload = {
 };
 
 /** Delay before attempt n+1, indexed by the number of attempts made so far minus one. */
-export const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 30 * 60_000, 2 * 3600_000];
+export const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 30 * 60_000, 2 * 3600_000, 6 * 3600_000, 12 * 3600_000];
 export const MAX_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
+/** Messages sent at the same time, and the most in one run (one run a minute). */
+export const SEND_TOGETHER = 10;
+const RUN_LIMIT = 300;
+/** Messages to everyone: sent after the ones to one person. */
+const BULK_TEMPLATES = ['sms:bulk', 'email:bulk'];
 /** A SENDING row older than this was left by a worker that died; it is put back in the queue. */
 export const STUCK_AFTER_MS = 10 * 60_000;
 /** SENT and SUPPRESSED rows are deleted after this long (daily cleanup). */
@@ -48,6 +56,20 @@ export const KEEP_SENT_MS = 90 * 24 * 3600_000;
  * worker must never send them: a stuck one is marked FAILED and an admin cannot retry it.
  */
 export const IMMEDIATE_TEMPLATE = 'otp';
+
+/** A team invite, pay link or admin invite: whoever has the last part can use it. */
+const LINK = /\/(join|pay|admin\/invite)\/[\w-]{10,}/g;
+
+/** The same payload with secret links blanked out. */
+export function hideLinks<T>(payload: T): T {
+    return JSON.parse(JSON.stringify(payload ?? null).replace(LINK, '/$1/hidden'));
+}
+
+/** What a sent row keeps; nothing to write when it carried no link. */
+function withoutLinks(row: Pick<Notification, 'payload'>): { payload?: Prisma.InputJsonValue } {
+    const hidden = hideLinks(row.payload);
+    return JSON.stringify(hidden) === JSON.stringify(row.payload) ? {} : { payload: hidden as Prisma.InputJsonValue };
+}
 
 const errorText = (err: unknown) => String(err instanceof Error ? err.message : err).slice(0, 500);
 
@@ -82,6 +104,8 @@ export type EnqueueInput = {
     meta?: Record<string, unknown>;
     /** Send no earlier than this. */
     notBefore?: Date;
+    /** Not sent after this: by then it would be wrong or useless. */
+    expiresAt?: Date;
 };
 
 export type EnqueueResult = { id: string; queued: boolean };
@@ -99,7 +123,7 @@ export async function enqueue(input: EnqueueInput): Promise<EnqueueResult> {
                 template: input.template,
                 payload: input.payload as Prisma.InputJsonValue,
                 dedupeKey,
-                meta: (input.meta ?? undefined) as Prisma.InputJsonValue | undefined,
+                meta: (input.expiresAt ? { ...input.meta, expiresAt: input.expiresAt.toISOString() } : input.meta) as Prisma.InputJsonValue | undefined,
                 nextAttemptAt: input.notBefore ?? new Date(),
             },
             select: { id: true },
@@ -112,6 +136,16 @@ export async function enqueue(input: EnqueueInput): Promise<EnqueueResult> {
         console.log(`[Outbox] ${input.template} to ${mask(input.recipient)} already queued (${dedupeKey}); skipped`);
         return { id: existing?.id ?? '', queued: false };
     }
+}
+
+/** Which of these keys were queued before. */
+export async function queuedKeys(dedupeKeys: string[]): Promise<Set<string>> {
+    const found = new Set<string>();
+    for (let i = 0; i < dedupeKeys.length; i += 5000) {
+        const rows = await prisma.notification.findMany({ where: { dedupeKey: { in: dedupeKeys.slice(i, i + 5000) } }, select: { dedupeKey: true } });
+        for (const r of rows) found.add(r.dedupeKey);
+    }
+    return found;
 }
 
 /**
@@ -167,7 +201,7 @@ export function setOutboxHooks(h: Hooks) {
  * serverless invocation finishes in time; the rest wait for the next run.
  */
 export async function processOutbox(opts: { limit?: number; budgetMs?: number; now?: () => Date } = {}): Promise<ProcessResult> {
-    const limit = opts.limit ?? Number(process.env.OUTBOX_BATCH_SIZE || 50);
+    const limit = opts.limit ?? Number(process.env.OUTBOX_BATCH_SIZE || RUN_LIMIT);
     const budgetMs = opts.budgetMs ?? 40_000;
     const now = opts.now ?? (() => new Date());
     const started = Date.now();
@@ -187,29 +221,42 @@ export async function processOutbox(opts: { limit?: number; budgetMs?: number; n
     result.reclaimed = stuck.count;
     result.failed += stuckGiveUp.count;
 
-    const due = await prisma.notification.findMany({
-        where: { status: 'PENDING', nextAttemptAt: { lte: now() } },
+    const dueRows = (template: Prisma.StringFilter, take: number) => prisma.notification.findMany({
+        where: { status: 'PENDING', nextAttemptAt: { lte: now() }, template },
         orderBy: { nextAttemptAt: 'asc' },
-        take: limit,
+        take,
     });
+    const due = await dueRows({ notIn: BULK_TEMPLATES }, limit);
+    if (due.length < limit) due.push(...await dueRows({ in: BULK_TEMPLATES }, limit - due.length));
 
-    for (const row of due) {
-        if (Date.now() - started > budgetMs) break;
+    const sendOne = async (row: Notification) => {
         const claim = await prisma.notification.updateMany({
             where: { id: row.id, status: 'PENDING' },
             data: { status: 'SENDING', attempts: { increment: 1 } },
         });
-        if (claim.count === 0) continue; // another worker took it
+        if (claim.count === 0) return; // another worker took it
         result.claimed++;
-        result[await sendClaimed(row, now)]++;
-    }
+        result[await sendClaimed(row, now, WORKER_TIMEOUT_MS)]++;
+    };
+    // Each lane takes the next row as soon as it is free, so one slow send holds up nobody else.
+    const next = due.values();
+    let problem: unknown;
+    await Promise.all(Array.from({ length: SEND_TOGETHER }, async () => {
+        for (const row of next) {
+            if (Date.now() - started > budgetMs) return;
+            // A database problem with one row: it stays SENDING and is picked up again later.
+            await sendOne(row).catch(err => { problem = err; });
+        }
+    }));
+    if (problem) throw problem;
     return result;
 }
 
 type RowOutcome = 'sent' | 'retried' | 'failed' | 'suppressed';
 
-/** Longest wait for one message inside a request (sendRightAway); the worker waits as long as it takes. */
+/** Longest wait for one message inside a request (sendRightAway), and in the worker. */
 export const SEND_TIMEOUT_MS = 8_000;
+const WORKER_TIMEOUT_MS = 60_000;
 
 class SendTimeout extends Error {}
 
@@ -225,7 +272,7 @@ function deliverWithin(row: Notification, timeoutMs: number | undefined, now: ()
     return Promise.race([sending, late]).finally(() => clearTimeout(timer)).catch(async (err) => {
         if (err instanceof SendTimeout) {
             sending.then(
-                () => prisma.notification.updateMany({ where: { id: row.id, status: 'PENDING' }, data: { status: 'SENT', sentAt: now(), lastError: null } }),
+                () => prisma.notification.updateMany({ where: { id: row.id, status: 'PENDING' }, data: { status: 'SENT', sentAt: now(), lastError: null, ...withoutLinks(row) } }),
                 () => undefined,
             ).catch(() => undefined);
         }
@@ -233,17 +280,27 @@ function deliverWithin(row: Notification, timeoutMs: number | undefined, now: ()
     });
 }
 
+/** `expiresAt` has passed (see EnqueueInput). */
+function isTooLate(meta: unknown, now: Date): boolean {
+    const { expiresAt } = (meta ?? {}) as { expiresAt?: string };
+    return !!expiresAt && new Date(expiresAt) <= now;
+}
+
 /** Sends a row this worker has just claimed (PENDING -> SENDING) and records the outcome. */
 async function sendClaimed(row: Notification, now: () => Date, timeoutMs?: number): Promise<RowOutcome> {
     const attempts = row.attempts + 1;
+    if (isTooLate(row.meta, now())) {
+        await prisma.notification.update({ where: { id: row.id }, data: { status: 'FAILED', lastError: 'Too late to send' } });
+        return 'failed';
+    }
     if (messagingDisabled(row.channel === 'EMAIL' ? 'email' : 'sms')) {
         logSuppressed(row.channel === 'EMAIL' ? 'email' : 'sms', 1, row.template);
-        await prisma.notification.update({ where: { id: row.id }, data: { status: 'SUPPRESSED' } });
+        await prisma.notification.update({ where: { id: row.id }, data: { status: 'SUPPRESSED', ...withoutLinks(row) } });
         return 'suppressed';
     }
     try {
         await deliverWithin(row, timeoutMs, now);
-        const done = await prisma.notification.update({ where: { id: row.id }, data: { status: 'SENT', sentAt: now(), lastError: null } });
+        const done = await prisma.notification.update({ where: { id: row.id }, data: { status: 'SENT', sentAt: now(), lastError: null, ...withoutLinks(row) } });
         await hooks.onSettled?.(done, 'SENT').catch(e => console.error('[Outbox] onSettled hook failed:', errorText(e)));
         return 'sent';
     } catch (err) {
@@ -308,6 +365,27 @@ export async function retryNotification(id: string): Promise<boolean> {
         data: { status: 'PENDING', attempts: 0, nextAttemptAt: new Date(), lastError: null },
     });
     return count === 1;
+}
+
+/** How far back "retry all" goes: an older message would only confuse. */
+const RETRY_ALL_WITHIN_MS = 7 * 24 * 3600_000;
+
+/** Every FAILED message of the last week that is still worth sending, e.g. after the SMS credit ran out. Returns how many. */
+export async function retryAllFailed(now = new Date()): Promise<number> {
+    const failed = await prisma.notification.findMany({
+        where: { status: 'FAILED', template: { not: IMMEDIATE_TEMPLATE }, createdAt: { gt: new Date(now.getTime() - RETRY_ALL_WITHIN_MS) } },
+        select: { id: true, meta: true },
+    });
+    const ids = failed.filter(n => !isTooLate(n.meta, now)).map(n => n.id);
+    let requeued = 0;
+    for (let i = 0; i < ids.length; i += 5000) {
+        const { count } = await prisma.notification.updateMany({
+            where: { id: { in: ids.slice(i, i + 5000) }, status: 'FAILED' },
+            data: { status: 'PENDING', attempts: 0, nextAttemptAt: now, lastError: null },
+        });
+        requeued += count;
+    }
+    return requeued;
 }
 
 /** Deletes SENT and SUPPRESSED rows older than KEEP_SENT_MS. FAILED rows are kept. */

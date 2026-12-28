@@ -1,13 +1,14 @@
 import { Router } from 'express';
+import { referralClickLimiter } from '../middleware/rateLimit.js';
 import { prisma } from '../storage/prisma.js';
 
 export const referralsRouter = Router();
 
 // ─── POST /click — Increment click counter for a referral code ───────────────
-referralsRouter.post('/click', async (req, res) => {
+referralsRouter.post('/click', referralClickLimiter, async (req, res) => {
   try {
     const { code } = req.body;
-    if (!code) return res.status(400).json({ error: { code: 'VALIDATION', message: 'code is required' } });
+    if (!code || typeof code !== 'string') return res.status(400).json({ error: { code: 'VALIDATION', message: 'code is required' } });
 
     const upper = code.toUpperCase().trim();
     const referral = await prisma.referral.findUnique({ where: { code: upper } });

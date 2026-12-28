@@ -4,14 +4,16 @@
  * GET  /api/v1/admin/notifications            list, filter by status/channel/template/recipient
  * GET  /api/v1/admin/notifications/summary    counts per status
  * POST /api/v1/admin/notifications/:id/retry  put a FAILED row back in the queue (admin)
+ * POST /api/v1/admin/notifications/retry-failed  put every FAILED row back in the queue (admin)
  * POST /api/v1/admin/notifications/process    run the worker now (admin)
  *
  * Payloads are not returned in the list (they hold full messages); see one row by id.
+ * A link that opens something without a password is never shown, to any admin.
  */
 import { Router } from 'express';
 import { prisma } from '../../storage/prisma.js';
 import { requireAdmin } from '../../middleware/auth.js';
-import { processOutbox, retryNotification } from '../../services/outbox.js';
+import { hideLinks, processOutbox, retryAllFailed, retryNotification } from '../../services/outbox.js';
 
 export const adminNotificationsRouter = Router();
 
@@ -61,7 +63,15 @@ adminNotificationsRouter.get('/:id', requireAdmin, async (req, res, next) => {
     try {
         const n = await prisma.notification.findUnique({ where: { id: req.params.id } });
         if (!n) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Notification not found' } });
-        res.json({ notification: n });
+        res.json({ notification: { ...n, payload: hideLinks(n.payload) } });
+    } catch (err) {
+        next(err);
+    }
+});
+
+adminNotificationsRouter.post('/retry-failed', requireAdmin, async (_req, res, next) => {
+    try {
+        res.json({ requeued: await retryAllFailed() });
     } catch (err) {
         next(err);
     }

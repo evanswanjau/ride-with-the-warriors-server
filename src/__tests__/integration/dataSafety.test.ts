@@ -17,17 +17,6 @@ const hasDb = !!process.env.DATABASE_URL;
 let seq = 0;
 const uniq = () => `${Date.now()}${seq++}`;
 
-const rider = (firstName: string, email = `${firstName.toLowerCase()}${uniq()}@example.com`) => ({
-    firstName, lastName: 'Safe', email, phoneNumber: '0712345678', idNumber: uniq().slice(-8), dob: '1990-01-01',
-    gender: 'male' as const, tshirtSize: 'L', emergencyContactName: 'Kin', emergencyPhone: '0712345679',
-});
-
-async function login(email: string) {
-    const start = await request.post('/api/v1/auth/start').send({ identifier: email, firstName: 'Safe', lastName: 'User' });
-    const verify = await request.post('/api/v1/auth/verify').send({ identifier: email, code: start.body.devCode });
-    return verify.body.token as string;
-}
-
 async function adminAuth(role: string) {
     const admin = await prisma.admin.create({
         data: { email: `${role}-${uniq()}@test.local`, name: role, role, passwordHash: await bcrypt.hash('x', 4) },
@@ -82,37 +71,6 @@ describe.skipIf(!hasDb)('data safety', () => {
         it('returns 404 for an unknown registration', async () => {
             const { auth } = await adminAuth('super_admin');
             expect((await request.post('/api/v1/admin/registrations/REG-missing/cancel').set(auth).send({ reason: 'Not there' })).status).toBe(404);
-        });
-    });
-
-    describe('registration saves are all-or-nothing', () => {
-        const register = (token: string, email: string) => request.post('/api/v1/registrations')
-            .set('Authorization', `Bearer ${token}`)
-            .send({ circuitId: 'recon', type: 'individual', payload: { riderDetails: rider('Draft', email) } });
-
-        it('replacing my earlier draft removes it in the same save', async () => {
-            const token = await login(`drafter${uniq()}@example.com`);
-            const email = `same${uniq()}@example.com`;
-            const first = await register(token, email);
-            expect(first.status).toBe(201);
-            const second = await register(token, email);
-            expect(second.status).toBe(201);
-            const rows = await prisma.registration.findMany({ where: { email } });
-            expect(rows.map((r) => r.id)).toEqual([second.body.registrationId]);
-        });
-
-        it('never replaces a draft that has an M-Pesa prompt in progress', async () => {
-            const token = await login(`busy${uniq()}@example.com`);
-            const email = `busy${uniq()}@example.com`;
-            const first = await register(token, email);
-            const firstId = first.body.registrationId as string;
-            await prisma.payment.create({ data: { purpose: 'REGISTRATION', registrationId: firstId, status: 'PENDING', amount: 3500, checkoutRequestId: randomUUID() } });
-
-            const second = await register(token, email);
-            expect(second.status).toBe(409);
-            expect(second.body.error.code).toBe('PAYMENT_IN_PROGRESS');
-            const rows = await prisma.registration.findMany({ where: { email } });
-            expect(rows.map((r) => r.id)).toEqual([firstId]);
         });
     });
 

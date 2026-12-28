@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { sendEnquiryEmails } from '../services/emailService.js';
+import { saveEnquiry } from '../services/enquiries.js';
 import { enquiryIpLimiter, enquiryLimiter } from '../middleware/rateLimit.js';
 import { verifyTurnstile } from '../services/turnstile.js';
 
@@ -24,12 +24,8 @@ enquiryRouter.post('/', enquiryIpLimiter, enquiryLimiter, async (req, res, next)
         // 1. Validate payload
         const data = enquirySchema.parse(req.body);
 
-        // 2. Dispatch emails
-        const result = await sendEnquiryEmails(data);
-
-        if (!result.success) {
-            return res.status(500).json({ error: 'Failed to send enquiry emails' });
-        }
+        // 2. Keep it, then email support and the visitor
+        await saveEnquiry(data);
 
         // 3. Respond with success
         res.json({ success: true, message: 'Enquiry received successfully' });

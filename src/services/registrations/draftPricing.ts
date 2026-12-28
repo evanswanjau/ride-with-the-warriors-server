@@ -7,7 +7,7 @@
  * including the military rule (free when declared).
  */
 import { Prisma } from '../../generated/client/index.js';
-import { buildQuote, calculateAge, type Classification, type PricingResult } from '../pricing.js';
+import { buildQuote, calculateAge, NotPricedError, type Classification, type PricingResult } from '../pricing.js';
 import type { EventRow } from '../events.js';
 import { familyPrices, splitEvenly } from './riderRows.js';
 import { familyCategoryFor, type FamilyCategory } from './familyAges.js';
@@ -32,7 +32,17 @@ export type DraftPrice = {
  * The price and categories of a draft. pricing is null while it cannot be priced yet (no riders,
  * or a rider whose category needs a date of birth has none).
  */
-export async function priceDraft(entry: DraftEntry, riders: PricedRider[], event: Pick<EventRow, 'year' | 'bikeHirePrice' | 'date'>, client?: Tx): Promise<DraftPrice> {
+export async function priceDraft(...args: Parameters<typeof priced>): Promise<DraftPrice> {
+    try {
+        return await priced(...args);
+    } catch (err) {
+        if (!(err instanceof NotPricedError)) throw err;
+        console.error(`[Pricing] ${err.message}`);
+        return { pricing: null, classifications: [], riders: args[1].map(r => ({ id: r.id, category: null, amount: 0 })) };
+    }
+}
+
+async function priced(entry: DraftEntry, riders: PricedRider[], event: Pick<EventRow, 'year' | 'bikeHirePrice' | 'date'>, client?: Tx): Promise<DraftPrice> {
     const unpriced: DraftPrice = { pricing: null, classifications: [], riders: riders.map(r => ({ id: r.id, category: null, amount: 0 })) };
     if (riders.length === 0) return unpriced;
     const base = { event, circuitId: entry.circuitId, client };

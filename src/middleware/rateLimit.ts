@@ -137,3 +137,17 @@ export const adminLoginLimiter = limiter({
   windowMs: 15 * MINUTE, max: 10, what: 'Too many failed logins', failuresOnly: true,
   who: (req) => `${ipKey(req)}|${String(req.body?.email ?? '').toLowerCase()}`,
 });
+
+/**
+ * Clicks on a referral link: 10 per hour per visitor and code are counted. More are answered as
+ * usual, so the visitor notices nothing, but not counted.
+ */
+export const referralClickLimiter = rateLimit({
+  windowMs: HOUR,
+  limit: 10,
+  standardHeaders: false,
+  legacyHeaders: false,
+  keyGenerator: (req) => `${ipKeyGenerator(req.ip ?? '')}|${String(req.body?.code ?? '').toUpperCase().trim()}`,
+  handler: (_req, res) => { res.json({ ok: true }); },
+  skip: rateLimitsOff,
+});

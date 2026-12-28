@@ -1,43 +1,18 @@
 /**
- * Shared look of every email: event constants, colours, building blocks and the base
- * template (services/emailService.ts sends them).
+ * Shared look of every email: colours, building blocks and the base template
+ * (services/emailService.ts sends them). The event's name, day, place and start times always come
+ * from the Events page (mailEvent); an email about no event, such as a login code, names none.
  */
 import { calculateAge } from './pricing.js';
-import { currentEvent } from './events.js';
+import { circuitsForYear, displayTime } from './circuits.js';
+import { currentEvent, eventForYear } from './events.js';
 import { websiteUrl } from '../utils/siteUrl.js';
 
 // --- CONFIGURATION & CONSTANTS ---
 
-const EVENT_TIME = process.env.EVENT_TIME || '06:00 AM';
 export const EMAIL_FROM = process.env.EMAIL_FROM || 'Ride With The Warriors <noreply@ride.airbornefraternity.org>';
 export const SUPPORT_EMAIL = process.env.SUPPORT_EMAIL || 'ridesupport@airbornefraternity.org';
 export const WEBSITE_URL = websiteUrl();
-
-/** The ride every email is about: the current event, from its database row (loadRide). */
-export const ride: { year: number; name: string; date: Date | null; location: string } = {
-  year: new Date().getFullYear(),
-  name: 'Ride With The Warriors',
-  date: null,
-  location: 'Nairobi, Kenya',
-};
-
-/** Reads the current event into `ride`. Call before building an email; a failed read keeps the last one. */
-export async function loadRide(): Promise<typeof ride> {
-  try {
-    const event = await currentEvent();
-    Object.assign(ride, { year: event.year, name: event.name, date: event.date, location: event.location || 'Nairobi, Kenya' });
-  } catch (err) {
-    console.error('[Email] Could not read the current event:', err instanceof Error ? err.message : err);
-  }
-  return ride;
-}
-
-/** 2026 was the 2nd edition: 2027 → "3rd Edition". */
-function edition(): string {
-  const n = ride.year - 2024;
-  const end = n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th';
-  return `${n}${end} Edition`;
-}
 
 export const C = {
   bg: '#f5f2eb',
@@ -66,6 +41,7 @@ export type EmailType =
 
 export interface RegistrationData {
   id: string;
+  eventYear?: number;        // the current event when left out
   bibNumber?: string | null; // assigned once paid
   firstName: string;
   lastName: string;
@@ -94,6 +70,7 @@ export interface RaffleTicketData {
   phoneNumber?: string | null;
   quantity: number;     // number of tickets purchased in this batch
   totalAmount: number;  // KES total paid
+  eventYear?: number;   // the raffle's event; the current one when left out
 }
 
 export interface EnquiryData {
@@ -106,24 +83,35 @@ export interface EnquiryData {
 
 // --- HELPERS ---
 
-export function getNumericId(id: string): string {
-  const parts = id.split('-');
-  return parts.length > 1 ? parts[1] : id;
+/** What an email says about the event it is for. */
+export interface MailEvent {
+  year: number;
+  name: string;
+  date: Date | null;
+  location: string | null;
+  /** Start time per circuit, "07:00". */
+  starts: Record<string, string>;
 }
 
-function getFormattedEventDate(): string {
-  // The ride day is stored as a date (UTC midnight).
-  return ride.date ? ride.date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }) : 'Date to be announced';
+/** The event of a year, or the current one. */
+export async function mailEvent(year?: number): Promise<MailEvent> {
+  const event = year === undefined ? await currentEvent() : await eventForYear(year);
+  const circuits = await circuitsForYear(event.year);
+  return { year: event.year, name: event.name, date: event.date, location: event.location, starts: Object.fromEntries(circuits.map(c => [c.slug, c.startTime])) };
 }
 
-export function getEventTime(data: RegistrationData): { callToRiders: string; flagOff: string } {
-  const circuit = data.circuitId?.toLowerCase() || '';
+/** The rider's whole bib ("7001-3"), or that it is still to come. */
+export const bibText = (bib?: string | null): string => bib || 'Coming soon';
 
-  if (circuit === 'blitz') return { callToRiders: '06:30 AM', flagOff: '07:00 AM' };
-  if (circuit === 'recon') return { callToRiders: '07:00 AM', flagOff: '07:30 AM' };
-  if (circuit === 'corporate' || circuit === 'corporate_team') return { callToRiders: '08:00 AM', flagOff: '08:30 AM' };
-  if (circuit === 'family') return { callToRiders: '—', flagOff: '10:00 AM' };
-  return { callToRiders: '—', flagOff: EVENT_TIME };
+/** "Sunday, July 4, 2027". The ride day is a date at midnight UTC. */
+const longDate = (date: Date) => date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+
+/** Riders are called half an hour before their circuit starts. Null when the circuit has no time. */
+export function startTimes(event: MailEvent, circuitId: string): { callToRiders: string; flagOff: string } | null {
+  const [h, m] = (event.starts[circuitId] ?? '').split(':').map(Number);
+  if (!Number.isInteger(h) || !Number.isInteger(m)) return null;
+  const call = Math.max(0, h * 60 + m - 30);
+  return { callToRiders: displayTime(`${Math.floor(call / 60)}:${String(call % 60).padStart(2, '0')}`), flagOff: displayTime(event.starts[circuitId]) };
 }
 
 // --- SHARED COMPONENTS ---
@@ -168,8 +156,9 @@ export function renderIdBlock(label: string, value: string, sub?: string, danger
     </table>`;
 }
 
-export function renderDetailsTable(data: RegistrationData): string {
-  const ageValue = data.dob ? calculateAge(data.dob, ride.date) : '—';
+/** `data` must already be escaped (escapeFields). */
+export function renderDetailsTable(data: RegistrationData, event: MailEvent): string {
+  const ageValue = data.dob ? calculateAge(data.dob, event.date ?? undefined) : '—';
 
   const items = [
     { label: 'Name', value: `${data.firstName} ${data.lastName}` },
@@ -212,9 +201,10 @@ export function renderDetailsTable(data: RegistrationData): string {
     </table>`;
 }
 
-export function renderEventMeta(data: RegistrationData): string {
-  const times = getEventTime(data);
-  const isFamily = (data.circuitId?.toLowerCase() || '') === 'family';
+export function renderEventMeta(data: RegistrationData, event: MailEvent): string {
+  const times = startTimes(event, data.circuitId) ?? { callToRiders: 'To be announced', flagOff: 'To be announced' };
+  const place = escapeHtml(event.location || 'To be announced');
+  const isFamily = data.circuitId === 'family';
 
   if (isFamily) {
     return `
@@ -229,7 +219,7 @@ export function renderEventMeta(data: RegistrationData): string {
         <td width="50%" style="padding: 16px 18px;">
           <p style="margin: 0 0 4px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
             font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">Location</p>
-          <p style="margin: 0; font-size: 17px; font-weight: 700; color: ${C.textMain};">${escapeHtml(ride.location)}</p>
+          <p style="margin: 0; font-size: 17px; font-weight: 700; color: ${C.textMain};">${place}</p>
         </td>
       </tr>
     </table>`;
@@ -252,7 +242,7 @@ export function renderEventMeta(data: RegistrationData): string {
         <td width="33%" style="padding: 16px 18px;">
           <p style="margin: 0 0 4px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
             font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">Location</p>
-          <p style="margin: 0; font-size: 17px; font-weight: 700; color: ${C.textMain};">${escapeHtml(ride.location)}</p>
+          <p style="margin: 0; font-size: 17px; font-weight: 700; color: ${C.textMain};">${place}</p>
         </td>
       </tr>
     </table>`;
@@ -296,7 +286,7 @@ export function renderFamilyBibs(family: NonNullable<RegistrationData['family']>
     </table>`;
 }
 
-function renderFooter(): string {
+function renderFooter(title: string): string {
   return `
     <tr>
       <td style="padding: 26px 34px; border-top: 3px solid ${C.primary}; background: ${C.header};">
@@ -305,7 +295,7 @@ function renderFooter(): string {
             <td>
               <p style="margin: 0 0 10px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
                 font-size: 12px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; color: #ffffff;">
-                ${ride.name}
+                ${title}
               </p>
               <table role="presentation" border="0" cellpadding="0" cellspacing="0">
                 <tr>
@@ -325,7 +315,7 @@ function renderFooter(): string {
               </table>
             </td>
             <td align="right" valign="top">
-              <p style="margin: 0; font-size: 11px; color: rgba(255,255,255,0.3);">&copy; ${ride.year} Airborne Fraternity</p>
+              <p style="margin: 0; font-size: 11px; color: rgba(255,255,255,0.3);">&copy; Airborne Fraternity</p>
             </td>
           </tr>
         </table>
@@ -335,7 +325,11 @@ function renderFooter(): string {
 
 // --- BASE TEMPLATE ---
 
-export function getEmailTemplate(content: string, title: string, preheaderText = ''): string {
+/** `content`, `title` and `preheaderText` are HTML: escape what people typed. */
+export function getEmailTemplate(content: string, title: string, preheaderText = '', event?: MailEvent): string {
+  const heading = escapeHtml(event?.name ?? 'Ride With The Warriors');
+  const when = event?.date ? longDate(event.date) : '';
+  const line = escapeHtml([when, event?.location].filter(Boolean).join(' • '));
   return `<!DOCTYPE html>
 <html lang="en" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
 <head>
@@ -374,16 +368,14 @@ export function getEmailTemplate(content: string, title: string, preheaderText =
             <td style="background: ${C.header}; border-bottom: 3px solid ${C.primary}; padding: 32px 34px 26px;">
               <p style="margin: 0 0 5px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
                 font-size: 10px; font-weight: 700; letter-spacing: 0.28em; text-transform: uppercase; color: ${C.primaryLight};">
-                KDF Airborne Fraternity &mdash; ${edition()}
+                KDF Airborne Fraternity
               </p>
               <p style="margin: 0 0 6px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
                 font-size: 26px; font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase;
                 color: #ffffff; line-height: 1;">
-                ${ride.name}
+                ${heading}
               </p>
-              <p style="margin: 0; font-size: 13px; color: rgba(255,255,255,0.4);">
-                ${getFormattedEventDate()} &bull; ${escapeHtml(ride.location)}
-              </p>
+              ${line ? `<p style="margin: 0; font-size: 13px; color: rgba(255,255,255,0.4);">${line}</p>` : ''}
             </td>
           </tr>
 
@@ -394,14 +386,14 @@ export function getEmailTemplate(content: string, title: string, preheaderText =
             </td>
           </tr>
 
-          ${renderFooter()}
+          ${renderFooter(heading)}
         </table>
 
         <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="600">
           <tr>
             <td align="center" style="padding: 16px 20px 0;">
               <p style="margin: 0; font-size: 11px; color: ${C.textMuted}; line-height: 1.5;">
-                You received this because you registered for ${ride.name}.
+                You received this because you registered, bought a ticket or contacted us.
               </p>
             </td>
           </tr>
@@ -425,6 +417,11 @@ export function escapeHtml(text: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+/** The same data with every text safe to put in HTML: names and teams are typed by anyone. */
+export function escapeFields<T extends object>(data: T): T {
+  return Object.fromEntries(Object.entries(data).map(([k, v]) => [k, typeof v === 'string' ? escapeHtml(v) : v])) as T;
 }
 
 /** Converts plain-text message to HTML with line breaks and clickable URLs. */

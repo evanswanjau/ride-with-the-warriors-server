@@ -11,6 +11,10 @@ const prodBase = {
     DTB_CLIENT_ID: 'id',
     DTB_CLIENT_SECRET: 'secret',
     PAYMENT_MODE: 'live',
+    DTB_AUTH_URL: 'https://live.dtb.example/auth',
+    DTB_STK_PUSH_URL: 'https://live.dtb.example/stk',
+    DTB_BUSINESS_SHORTCODE: '400200',
+    DTB_ACCOUNT_NUMBER: '0100000001',
 };
 
 describe('appEnv', () => {
@@ -25,6 +29,19 @@ describe('appEnv', () => {
 describe('checkConfig', () => {
     it('accepts a complete production config', () => {
         expect(checkConfig(prodBase).errors).toEqual([]);
+    });
+
+    it.each(['DTB_AUTH_URL', 'DTB_STK_PUSH_URL', 'DTB_BUSINESS_SHORTCODE', 'DTB_ACCOUNT_NUMBER'])('refuses production without %s, and never falls back to the bank\'s test settings', (key) => {
+        expect(checkConfig({ ...prodBase, [key]: undefined }).errors.join(' ')).toContain(key);
+    });
+
+    it('refuses the bank\'s test address and test till in production', () => {
+        expect(checkConfig({ ...prodBase, DTB_STK_PUSH_URL: 'https://uat.dtbafrica.com/x' }).errors.join(' ')).toContain('DTB_STK_PUSH_URL');
+        expect(checkConfig({ ...prodBase, DTB_BUSINESS_SHORTCODE: '174379' }).errors.join(' ')).toContain('DTB_BUSINESS_SHORTCODE');
+    });
+
+    it('warns in production without the address that checks a payment', () => {
+        expect(checkConfig(prodBase).warnings.join(' ')).toMatch(/DTB_STATUS_URL/);
     });
 
     it('warns when deployed without a CORS allowlist', () => {

@@ -48,3 +48,17 @@ export async function cleanEntries() {
     await prisma.otpCode.deleteMany({});
     await prisma.account.deleteMany({});
 }
+
+/**
+ * Enters through the saved draft, as the site does. Answers the last refusal, or 201 with the entry
+ * and its first rider (registrationId).
+ */
+export async function enter(headers: Record<string, string>, header: Record<string, unknown>, riders: object[]) {
+    let res = await request.put('/api/v1/entries/draft').set(headers).send(header);
+    for (const rider of riders) {
+        if (res.status >= 400) break;
+        res = await request.post('/api/v1/entries/draft/riders').set(headers).send({ rider });
+    }
+    const draft = res.body.draft as { id: string; riders: { id: string }[] } | undefined;
+    return { status: res.status, body: { ...res.body, entryId: draft?.id as string, registrationId: draft?.riders[0]?.id as string } };
+}

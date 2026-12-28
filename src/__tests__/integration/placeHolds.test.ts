@@ -21,11 +21,8 @@ vi.mock('../../services/dtbService.js', () => ({
 
 import { prisma } from '../../storage/prisma.js';
 import { PLACE_HOLD_MS } from '../../services/riderCap.js';
-import { EXPIRE_AFTER_MS, finishPaidEntries } from '../../services/payments.js';
-import { createEntry } from '../../services/registrations/entries.js';
-import type { ValidPayload } from '../../validation/registrationSchemas.js';
-import type { PricingResult } from '../../services/pricing.js';
-import { adult, callback, cleanEntries, login, request } from '../fixtures/entryFlows.js';
+import { EXPIRE_AFTER_MS, finishPaidItems } from '../../services/payments.js';
+import { adult, callback, cleanEntries, enter, login, request } from '../fixtures/entryFlows.js';
 
 const hasDb = !!process.env.DATABASE_URL;
 /** The cap of the current (newest) event, which new drafts enter. */
@@ -169,7 +166,7 @@ describe.skipIf(!hasDb)('Place holds while paying', () => {
         const rider = await prisma.registration.findFirstOrThrow({ where: { registrationGroupId: d.entryId } });
         expect(rider).toMatchObject({ status: 'PAID' });
         expect(rider.bibNumber).toBeTruthy();
-        expect(await finishPaidEntries()).toBe(0);
+        expect(await finishPaidItems()).toBe(0);
     });
     it('"Pay" again after the money went through asks for nothing, even before the entry is settled', async () => {
         const d = await readyDraft();
@@ -196,16 +193,13 @@ describe.skipIf(!hasDb)('Place holds while paying', () => {
         expect(refused.body.error.details).toBeUndefined();
     });
 
-    it('an entry created paid (old form) is refused with PLACES_HELD while the last place is held', async () => {
+    it('a free entry is refused with PLACES_HELD while the last place is held', async () => {
         await setCap(1);
         expect((await pay(await readyDraft())).status).toBe(200);
-        const { year } = await prisma.event.findFirstOrThrow({ orderBy: { year: 'desc' }, select: { year: true } });
-        const made = createEntry({
-            eventYear: year, circuitId: 'blitz', type: 'individual', status: 'PAID',
-            payload: { riderDetails: adult() } as unknown as ValidPayload,
-            pricing: { totalAmount: 0, lineItems: [] } as unknown as PricingResult, classifications: [],
-            accountId: (await login()).accountId, bikeHirePrice: 0, riderCap: 1,
-        });
-        await expect(made).rejects.toMatchObject({ code: 'PLACES_HELD', status: 409, details: { retryAfterSeconds: expect.any(Number) } });
+        const { headers } = await login();
+        await enter(headers, { circuitId: 'blitz', type: 'individual' }, [adult({ isMilitary: true, serviceNumber: 'KA1' })]);
+        const res = await request.post('/api/v1/entries/draft/confirm').set(headers);
+        expect(res.status).toBe(409);
+        expect(res.body.error).toMatchObject({ code: 'PLACES_HELD', details: { retryAfterSeconds: expect.any(Number) } });
     });
 });

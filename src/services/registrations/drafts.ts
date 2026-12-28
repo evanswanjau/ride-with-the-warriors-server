@@ -9,15 +9,16 @@
  * (services/registrations/draftPricing.ts) and is refused while an M-Pesa prompt for it is in
  * progress (a late success would pay the old amount).
  */
+import { DraftError } from './draftError.js';
 import { randomUUID } from 'crypto';
 import type { Prisma, RegistrationGroup } from '../../generated/client/index.js';
 import { prisma } from '../../storage/prisma.js';
 import { entryTypeError, entryTypeOf, findCircuit } from '../circuits.js';
 import { BIKES_SOLD_OUT, bikesLeft, type EventRow } from '../events.js';
-import { EXPIRE_AFTER_MS, inFlightFor, IN_FLIGHT_MS } from '../payments.js';
+import { inFlightFor, IN_FLIGHT_MS } from '../payments.js';
 import { entryCode, entryRiders } from './entries.js';
 import { priceDraft, writeDraftPrice, ageOnRideDay } from './draftPricing.js';
-import { checkDraft, type Missing } from './draftCheck.js';
+import { checkDraft, draftWarnings, type Missing } from './draftCheck.js';
 import type { DraftHeaderInput } from '../../validation/draftSchemas.js';
 import { invitesOf, pendingInvitesOf } from './teamInviteViews.js';
 import { waitlistPlace } from './waitlist.js';
@@ -25,11 +26,7 @@ import { waitlistPlace } from './waitlist.js';
 type Tx = Prisma.TransactionClient;
 
 /** A refusal with its HTTP status and code; routes send it as { error: { code, message, details } }. */
-export class DraftError extends Error {
-    constructor(public status: number, public code: string, message: string, public details?: Record<string, unknown>) {
-        super(message);
-    }
-}
+export { DraftError };
 
 export const draftKeyOf = (accountId: string, eventYear: number) => `${accountId}:${eventYear}`;
 
@@ -40,26 +37,30 @@ export function findDraft(accountId: string, eventYear: number) {
     return prisma.registrationGroup.findUnique({ where: { draftKey: draftKeyOf(accountId, eventYear) } });
 }
 
-/** Refuses changes to an entry that is paid, or has an M-Pesa prompt sent in the last `promptMs`. */
-async function assertEditable(tx: Tx, entry: Pick<RegistrationGroup, 'id' | 'status'>, promptMs: number) {
+/**
+ * Refuses changes to an entry that is paid, was just sent an M-Pesa prompt, or has money waiting
+ * for an admin. An older prompt nobody answered does not hold it: should its answer still come,
+ * the money is compared with the new price (services/paymentEffects.ts).
+ */
+export async function assertEditable(tx: Tx, entry: Pick<RegistrationGroup, 'id' | 'status'>) {
     if (entry.status !== 'UNPAID') throw new DraftError(409, 'ALREADY_PAID', 'This entry is paid and can no longer be changed.');
-    const pending = await tx.payment.findFirst({
-        where: { registrationGroupId: entry.id, status: 'PENDING', createdAt: { gt: new Date(Date.now() - promptMs) } },
+    const money = await tx.payment.findMany({
+        where: {
+            registrationGroupId: entry.id, bikeHireId: null,
+            OR: [{ status: 'PENDING', createdAt: { gt: new Date(Date.now() - IN_FLIGHT_MS) } }, { status: 'FLAGGED' }, { status: 'PAID', problemResolvedAt: null }],
+        },
         orderBy: { createdAt: 'desc' },
-        select: { createdAt: true },
+        select: { status: true, createdAt: true },
     });
-    if (!pending) return;
-    if (promptMs === IN_FLIGHT_MS) {
-        throw new DraftError(409, 'PAYMENT_IN_PROGRESS', 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.', { retryAfterSeconds: inFlightFor(pending.createdAt) });
-    }
-    throw new DraftError(409, 'PAYMENT_IN_PROGRESS', 'An M-Pesa prompt for this entry is in progress. Complete it or wait for it to expire before changing the entry.');
+    if (money.some(p => p.status !== 'PENDING')) throw new DraftError(409, 'PAYMENT_BEING_CHECKED', 'We are checking your payment, so the entry cannot be changed right now.');
+    if (money.length) throw new DraftError(409, 'PAYMENT_IN_PROGRESS', 'An M-Pesa prompt for this entry was just sent. Complete it on your phone, or wait two minutes to change the entry.', { retryAfterSeconds: inFlightFor(money[0].createdAt) });
 }
 
 /** Riders in position order, as the pricing and the bike hire need them. */
 const draftRows = (tx: Tx, entryId: string) => tx.registration.findMany({
     where: { registrationGroupId: entryId },
     orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }, { id: 'asc' }],
-    select: { id: true, firstName: true, dob: true, isMilitary: true, service: true, rank: true, serviceNumber: true, bikeHire: { select: { id: true } } },
+    select: { id: true, firstName: true, dob: true, isMilitary: true, service: true, rank: true, serviceNumber: true, bikeHire: { select: { id: true, status: true } } },
 });
 
 /**
@@ -67,13 +68,15 @@ const draftRows = (tx: Tx, entryId: string) => tx.registration.findMany({
  * the draft's hireBike; a held bike counts against the event's stock.
  */
 async function syncBikeHire(tx: Tx, entry: RegistrationGroup, rows: Awaited<ReturnType<typeof draftRows>>, event: Pick<EventRow, 'year' | 'bikeHirePrice'>) {
-    const holder = rows.find(r => r.bikeHire);
     const first = rows[0];
+    // A cancelled hire (by an admin) is not one; its row is used again when a bike is asked for.
+    const holder = rows.find(r => r.bikeHire && r.bikeHire.status !== 'CANCELLED');
     if (!entry.hireBike || !first) {
         if (holder) await tx.bikeHire.deleteMany({ where: { registrationId: holder.id, status: 'PENDING' } });
         return;
     }
     if (holder?.id === first.id) return;
+    if (first.bikeHire) await tx.bikeHire.delete({ where: { registrationId: first.id } });
     if (holder) await tx.bikeHire.update({ where: { registrationId: holder.id }, data: { registrationId: first.id } });
     else await tx.bikeHire.create({ data: { registrationId: first.id, amount: event.bikeHirePrice, eventYear: event.year, accountId: entry.accountId, status: 'PENDING' } });
 }
@@ -132,17 +135,17 @@ export function withDraft<T>(accountId: string, event: EventRow, change: (tx: Tx
     return lockedDraft(tx => tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "RegistrationGroup" WHERE "draftKey" = ${key} FOR UPDATE`, event, change);
 }
 
-/** withDraft for a draft known by its id (a team member joining the captain's draft). `promptMs`: see assertEditable. */
-export function withDraftById<T>(entryId: string, event: EventRow, change: (tx: Tx, entry: RegistrationGroup) => Promise<T>, promptMs?: number): Promise<{ entryId: string; result: T }> {
-    return lockedDraft(tx => tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "RegistrationGroup" WHERE "id" = ${entryId} AND "draftKey" IS NOT NULL FOR UPDATE`, event, change, promptMs);
+/** withDraft for a draft known by its id (a team member joining the captain's draft). */
+export function withDraftById<T>(entryId: string, event: EventRow, change: (tx: Tx, entry: RegistrationGroup) => Promise<T>): Promise<{ entryId: string; result: T }> {
+    return lockedDraft(tx => tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "RegistrationGroup" WHERE "id" = ${entryId} AND "draftKey" IS NOT NULL FOR UPDATE`, event, change);
 }
 
-async function lockedDraft<T>(lock: (tx: Tx) => Promise<{ id: string }[]>, event: EventRow, change: (tx: Tx, entry: RegistrationGroup) => Promise<T>, promptMs = EXPIRE_AFTER_MS) {
+async function lockedDraft<T>(lock: (tx: Tx) => Promise<{ id: string }[]>, event: EventRow, change: (tx: Tx, entry: RegistrationGroup) => Promise<T>) {
     return prisma.$transaction(async (tx) => {
         const locked = await lock(tx);
         if (locked.length === 0) throw new DraftError(404, 'NO_DRAFT', 'Start your entry first: choose a circuit and the entry type.');
         const entry = await tx.registrationGroup.findUniqueOrThrow({ where: { id: locked[0].id } });
-        await assertEditable(tx, entry, promptMs);
+        await assertEditable(tx, entry);
         const result = await change(tx, entry);
         await refreshDraft(tx, entry.id, event);
         return { entryId: entry.id, result };
@@ -269,6 +272,7 @@ export async function entryView(entryId: string, event: EventRow) {
         })),
         ready: entry.status === 'UNPAID' && missing.length === 0,
         missing,
+        warnings: entry.status === 'UNPAID' ? draftWarnings(riders) : [],
         createdAt: entry.createdAt,
         updatedAt: entry.updatedAt,
     };

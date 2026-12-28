@@ -128,12 +128,16 @@ export async function editDraftRider(accountId: string, event: EventRow, riderId
     });
 }
 
+/** Takes a rider's row off a draft. A team member who joined by invite: the invite goes with them. */
+export async function takeOffDraft(tx: Tx, riderId: string) {
+    await tx.teamInvite.updateMany({ where: { registrationId: riderId }, data: { status: 'REVOKED', registrationId: null } });
+    await tx.registration.delete({ where: { id: riderId } });
+}
+
 /** Takes a rider off the draft (the saved rider stays). The others keep their order. */
 export async function removeDraftRider(accountId: string, event: EventRow, riderId: string) {
     return withDraft(accountId, event, async (tx, entry) => {
         const row = await draftRider(tx, entry, riderId);
-        // A team member who joined by invite: the invite is withdrawn with them.
-        await tx.teamInvite.updateMany({ where: { registrationId: row.id }, data: { status: 'REVOKED', registrationId: null } });
-        await tx.registration.delete({ where: { id: row.id } });
+        await takeOffDraft(tx, row.id);
     });
 }

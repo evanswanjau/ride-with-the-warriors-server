@@ -11,25 +11,17 @@ import { Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
 import { FALLBACK_EVENT } from './events.js';
 import { circuitHeading } from './circuits.js';
+import { refundedKes } from './moneyTools.js';
+import { PAYMENT_YEAR } from './paymentYear.js';
 
 export const PAID_RIDER = ['PAID', 'CONFIRMED', 'COMPLEMENTARY'] as const;
 
 /** Colours for the circuits in display order (charts only). */
 const CIRCUIT_COLORS = ['#4caf50', '#22c55e', '#f59e0b', '#38bdf8', '#a855f7', '#ef4444'];
 
-/**
- * SQL: joins that give each payment `p` its event year as py."year" (its entry, donation, bike
- * hire or first ticket). Joins, not a subquery per payment: on the 2026 data the recent-payments
- * query went from about 90 ms to 20 ms (docs/PHASE7_LOAD_AND_SPEED.md).
- */
-const PAYMENT_YEAR_JOIN = Prisma.sql`
-    LEFT JOIN "RegistrationGroup" pyg ON pyg."id" = p."registrationGroupId"
-    LEFT JOIN "Donation" pyd ON pyd."id" = p."donationId"
-    LEFT JOIN "BikeHire" pyb ON pyb."id" = p."bikeHireId"
-    LEFT JOIN LATERAL (
-        SELECT MIN(t."eventYear") AS "eventYear" FROM "PaymentRaffleTicket" j JOIN "RaffleTicket" t ON t."id" = j."raffleTicketId" WHERE j."paymentId" = p."id"
-    ) pyt ON TRUE`;
-const PAYMENT_YEAR = Prisma.sql`COALESCE(pyg."eventYear", pyd."eventYear", pyb."eventYear", pyt."eventYear")`;
+/** Days and hours are Kenyan (UTC+3, no daylight saving); the database stores UTC. */
+const KENYA_MS = 3 * 3_600_000;
+const kenya = (col: Prisma.Sql) => Prisma.sql`(${col} + interval '3 hours')`;
 
 const yearSql = (year: number | undefined, col: Prisma.Sql) => (year ? Prisma.sql`AND ${col} = ${year}` : Prisma.empty);
 
@@ -54,26 +46,22 @@ export async function registrationTotals(year: number | undefined) {
     };
 }
 
+/** Income is what each ticket was sold for; tickets from before 2027 have their event's price. */
 export async function raffleTotals(year: number | undefined) {
     const where = year ? { eventYear: year } : {};
-    const [total, paidByYear, events] = await Promise.all([
-        prisma.raffleTicket.count({ where }),
-        prisma.raffleTicket.groupBy({ by: ['eventYear'], where: { ...where, state: 'PAID' }, _count: true }),
-        prisma.event.findMany({ select: { year: true, rafflePrice: true } }),
+    const [total, paid, unpriced] = await Promise.all([
+        prisma.raffleTicket.count({ where: { ...where, state: { not: 'VOID' } } }),
+        prisma.raffleTicket.aggregate({ where: { ...where, state: 'PAID' }, _count: true, _sum: { priceKes: true } }),
+        prisma.raffleTicket.count({ where: { ...where, state: 'PAID', priceKes: null } }),
     ]);
-    // Each ticket is charged at its own event's price.
-    const prices = new Map(events.map(e => [e.year, e.rafflePrice]));
-    const priceFor = (y: number) => prices.get(y) ?? FALLBACK_EVENT.rafflePrice;
-    return {
-        total,
-        paid: paidByYear.reduce((s, g) => s + g._count, 0),
-        revenue: paidByYear.reduce((s, g) => s + g._count * priceFor(g.eventYear), 0),
-        priceFor,
-    };
+    return { total, paid: paid._count, revenue: (paid._sum.priceKes ?? 0) + unpriced * FALLBACK_EVENT.rafflePrice };
 }
 
-/** Per day since `from`: paid payment revenue, riders registered and riders paid. */
+/** Per Kenyan day since `from`: paid payment revenue, riders registered and riders paid. */
 export async function dailyStats(year: number | undefined, from: Date, to: Date) {
+    const day = (d: Date) => new Date(d.getTime() + KENYA_MS).toISOString().slice(0, 10);
+    const [first, last] = [day(from), day(to)];
+    const since = new Date(Date.parse(first) - KENYA_MS);
     const rows = await prisma.$queryRaw<{ date: Date; revenue: number; registrations: number; paid: number; unpaid: number; cancelled: number }[]>`
         SELECT d.day AS date,
                COALESCE(p.revenue, 0)::float AS revenue,
@@ -81,47 +69,49 @@ export async function dailyStats(year: number | undefined, from: Date, to: Date)
                COALESCE(r.paid, 0)::int AS paid,
                COALESCE(r.unpaid, 0)::int AS unpaid,
                COALESCE(r.cancelled, 0)::int AS cancelled
-        FROM generate_series(${from}::date, ${to}::date, '1 day'::interval) AS d(day)
+        FROM generate_series(${first}::date, ${last}::date, '1 day'::interval) AS d(day)
         LEFT JOIN (
-            SELECT DATE(p."createdAt") AS day, SUM(p."amountKes") AS revenue
-            FROM "Payment" p ${year ? PAYMENT_YEAR_JOIN : Prisma.empty}
-            WHERE p."state" = 'PAID' AND p."createdAt" >= ${from} ${yearSql(year, PAYMENT_YEAR)}
+            SELECT DATE(${kenya(Prisma.sql`p."createdAt"`)}) AS day, SUM(p."amountKes") AS revenue
+            FROM "Payment" p
+            WHERE p."state" = 'PAID' AND p."createdAt" >= ${since} ${yearSql(year, PAYMENT_YEAR)}
             GROUP BY 1
         ) p ON p.day = d.day
         LEFT JOIN (
-            SELECT DATE("createdAt") AS day,
+            SELECT DATE(${kenya(Prisma.sql`"createdAt"`)}) AS day,
                    COUNT(*) AS registrations,
                    COUNT(*) FILTER (WHERE "status" IN ('PAID', 'CONFIRMED', 'COMPLEMENTARY')) AS paid,
                    COUNT(*) FILTER (WHERE "status" = 'UNPAID') AS unpaid,
                    COUNT(*) FILTER (WHERE "status" = 'CANCELLED') AS cancelled
             FROM "Registration"
-            WHERE "createdAt" >= ${from} ${yearSql(year, Prisma.sql`"eventYear"`)}
+            WHERE "createdAt" >= ${since} ${yearSql(year, Prisma.sql`"eventYear"`)}
             GROUP BY 1
         ) r ON r.day = d.day
         ORDER BY d.day`;
     return rows;
 }
 
-/** Riders registered per hour of the day (all of the year's, for the pattern). */
+/** Riders registered per hour of the Kenyan day (all of the year's, for the pattern). */
 export function hourly(year: number | undefined) {
     return prisma.$queryRaw<{ hour: number; registrations: number }[]>`
-        SELECT EXTRACT(HOUR FROM "createdAt")::int AS hour, COUNT(*)::int AS registrations
+        SELECT EXTRACT(HOUR FROM ${kenya(Prisma.sql`"createdAt"`)})::int AS hour, COUNT(*)::int AS registrations
         FROM "Registration" WHERE TRUE ${yearSql(year, Prisma.sql`"eventYear"`)}
         GROUP BY 1 ORDER BY 1`;
 }
 
+/** Age bands of Analytics and of the Registrations age filter. The last one starts at 56. */
+export const AGE_BANDS = [
+    { band: '<18', min: 0, max: 17 }, { band: '18-25', min: 18, max: 25 }, { band: '26-35', min: 26, max: 35 },
+    { band: '36-45', min: 36, max: 45 }, { band: '46-55', min: 46, max: 55 }, { band: '55+', min: 56, max: 150 },
+];
+
 /** Paid riders per age band on the day the numbers are read, from the real birth date. */
 export async function ageBands(year: number | undefined, now: Date) {
-    const bands = [
-        { band: '<18', min: 0, max: 17 }, { band: '18-25', min: 18, max: 25 }, { band: '26-35', min: 26, max: 35 },
-        { band: '36-45', min: 36, max: 45 }, { band: '46-55', min: 46, max: 55 }, { band: '55+', min: 56, max: 999 },
-    ];
     const rows = await prisma.$queryRaw<{ age: number; n: number }[]>`
         SELECT EXTRACT(YEAR FROM AGE(${now}::date, "dobDate"))::int AS age, COUNT(*)::int AS n
         FROM "Registration"
         WHERE "dobDate" IS NOT NULL AND "status" IN ('PAID', 'CONFIRMED', 'COMPLEMENTARY') ${yearSql(year, Prisma.sql`"eventYear"`)}
         GROUP BY 1`;
-    return bands.map(b => ({ band: b.band, count: rows.filter(r => r.age >= b.min && r.age <= b.max).reduce((s, r) => s + r.n, 0) }));
+    return AGE_BANDS.map(b => ({ band: b.band, count: rows.filter(r => r.age >= b.min && r.age <= b.max).reduce((s, r) => s + r.n, 0) }));
 }
 
 /** Paid riders and their amounts per circuit of the entry, with the circuit's name. */
@@ -143,6 +133,7 @@ export async function byCircuit(year: number | undefined) {
         revenue: r.revenue,
     }));
     return {
+        circuits: rows.map(r => ({ id: r.slug, title: r.title ?? r.slug.toUpperCase(), distanceKm: r.distance, riders: r.riders, revenue: r.revenue })),
         byCircuit: named.map(c => ({ name: c.name, value: c.riders, color: c.color })),
         revenueByCircuit: named.map(c => ({ name: c.name, value: c.revenue, color: c.color })),
     };
@@ -158,11 +149,78 @@ export function recentActivity(year: number | undefined) {
         }),
         prisma.$queryRaw<{ amount: number; status: string; phone: string | null; createdAt: Date; registrationId: string | null }[]>`
             SELECT p."amountKes" AS amount, p."state"::TEXT AS status, p."phone", p."createdAt", p."registrationId"
-            FROM "Payment" p ${year ? PAYMENT_YEAR_JOIN : Prisma.empty} WHERE TRUE ${yearSql(year, PAYMENT_YEAR)}
+            FROM "Payment" p WHERE TRUE ${yearSql(year, PAYMENT_YEAR)}
             ORDER BY p."createdAt" DESC LIMIT 10`,
         prisma.raffleTicket.findMany({
             where, take: 10, orderBy: { createdAt: 'desc' },
-            select: { id: true, firstName: true, lastName: true, createdAt: true, state: true, eventYear: true },
+            select: { id: true, firstName: true, lastName: true, createdAt: true, state: true, priceKes: true },
         }),
     ]);
+}
+
+/** Money received (every PAID payment of the year), by what it was for. */
+export async function moneyReceived(year: number | undefined) {
+    const rows = await prisma.$queryRaw<{ purpose: string | null; payments: number; amount: number }[]>`
+        SELECT p."purposeType"::text AS purpose, COUNT(*)::int AS payments, COALESCE(SUM(p."amountKes"), 0)::int AS amount
+        FROM "Payment" p
+        WHERE p."state" = 'PAID' ${yearSql(year, PAYMENT_YEAR)}
+        GROUP BY 1 ORDER BY 3 DESC`;
+    const amount = rows.reduce((sum, r) => sum + r.amount, 0);
+    const refunded = await refundedKes({ status: 'PAID', ...(year ? { eventYear: year } : {}) });
+    return {
+        payments: rows.reduce((sum, r) => sum + r.payments, 0),
+        amount,
+        refundedKes: refunded,
+        netKes: amount - refunded,
+        bySource: rows,
+    };
+}
+
+export interface LatestItem {
+    kind: 'ENTRY' | 'PAYMENT';
+    /** Rider, team, ticket buyer or donor; null for an anonymous donation. */
+    name: string | null;
+    /** Riders in a new entry. */
+    riders: number | null;
+    circuit: string | null;
+    amount: number | null;
+    purpose: string | null;
+    registrationId: string | null;
+    /** What finds the payment in the Payments list: its M-Pesa code, or its id. */
+    payment: string | null;
+    /** What finds the tickets or the donation in their own list. */
+    paymentId: string | null;
+    donationId: string | null;
+    at: Date;
+}
+
+/** The newest entries and received payments together, newest first. A team or family is one line. */
+export function latestActivity(year: number | undefined, take = 24) {
+    return prisma.$queryRaw<LatestItem[]>`
+        (SELECT 'ENTRY' AS kind, COALESCE(g."teamName", r."firstName" || ' ' || r."lastName") AS name,
+                r.riders, c."title" AS circuit, NULL::int AS amount, NULL AS purpose, r."id" AS "registrationId",
+                NULL AS payment, NULL AS "paymentId", NULL AS "donationId", g."createdAt" AS at
+         FROM "RegistrationGroup" g
+         JOIN LATERAL (
+             SELECT x."id", x."firstName", x."lastName", (COUNT(*) OVER ())::int AS riders
+             FROM "Registration" x WHERE x."registrationGroupId" = g."id" ORDER BY x."position" LIMIT 1
+         ) r ON TRUE
+         LEFT JOIN "EventCircuit" c ON c."id" = g."eventCircuitId"
+         WHERE TRUE ${yearSql(year, Prisma.sql`g."eventYear"`)}
+         ORDER BY g."createdAt" DESC LIMIT ${take})
+        UNION ALL
+        (SELECT 'PAYMENT', COALESCE(pyg."teamName", r."firstName" || ' ' || r."lastName", pyd."name", k.name),
+                NULL, NULL, p."amountKes", p."purposeType"::text, p."registrationId",
+                COALESCE(NULLIF(p."mpesaReceiptNumber", ''), p."id"), p."id", p."donationId", p."createdAt"
+         FROM "Payment" p
+         LEFT JOIN "RegistrationGroup" pyg ON pyg."id" = p."registrationGroupId"
+         LEFT JOIN "Donation" pyd ON pyd."id" = p."donationId"
+         LEFT JOIN "Registration" r ON r."id" = p."registrationId"
+         LEFT JOIN LATERAL (
+             SELECT t."firstName" || ' ' || t."lastName" AS name
+             FROM "PaymentRaffleTicket" j JOIN "RaffleTicket" t ON t."id" = j."raffleTicketId" WHERE j."paymentId" = p."id" LIMIT 1
+         ) k ON TRUE
+         WHERE p."state" = 'PAID' ${yearSql(year, PAYMENT_YEAR)}
+         ORDER BY p."createdAt" DESC LIMIT ${take})
+        ORDER BY at DESC, kind DESC LIMIT ${take}`;
 }

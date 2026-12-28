@@ -10,13 +10,13 @@ import { writeAccountAudit } from '../middleware/adminAudit.js';
 import { publicAccount } from '../services/accountService.js';
 import { buildQuote, type PricingResult } from '../services/pricing.js';
 import { requireUser, UserRequest } from '../middleware/userAuth.js';
-import { paymentGateway } from '../services/paymentGateway.js';
-import { attemptRefused, attemptSent, beginAttempt } from '../services/payments.js';
+import { promptReply, sendItemPrompt } from '../services/prompt.js';
 import { BIKES_SOLD_OUT, bikesLeft, eventForYear } from '../services/events.js';
 import { syncRiderModel } from '../services/backfills/riderModel.js';
 import { amountDue, entryCodeOf, getRider, OLD_RIDER_COLUMNS, PAID_STATUSES } from '../services/registrations/entries.js';
 import { parseDob } from '../services/riderProfiles.js';
 import { DraftError, withDraftById } from '../services/registrations/drafts.js';
+import { addBike } from '../services/registrations/entryBikes.js';
 
 
 export const meRouter = Router();
@@ -24,6 +24,10 @@ meRouter.use(requireUser);
 
 type Reg = Omit<Prisma.RegistrationGetPayload<{ include: { bikeHire: true } }>, 'payload' | 'pricing' | 'classifications'>;
 type GroupedReg = Reg & Prisma.RegistrationGetPayload<{ select: { registrationGroup: true } }>;
+
+/** The part of an entry's price that is for a hire bike. */
+const bikeInPrice = (pricing: unknown): number =>
+    ((pricing as Partial<PricingResult> | null | undefined)?.lineItems ?? []).filter(l => l.label === 'Bike Hire').reduce((sum, l) => sum + Math.round(Number(l.amount) || 0), 0);
 
 function riderView(r: Reg) {
     return {
@@ -47,7 +51,7 @@ function riderView(r: Reg) {
         unit: r.unit,
         email: r.email,
         phoneNumber: r.phoneNumber,
-        bikeHire: r.bikeHire ? { id: r.bikeHire.id, status: r.bikeHire.status, amount: r.bikeHire.amount } : null,
+        bikeHire: r.bikeHire && r.bikeHire.status !== 'CANCELLED' ? { id: r.bikeHire.id, status: r.bikeHire.status, amount: r.bikeHire.amount } : null,
         // A team paying rider by rider: this rider's share and when their pay link went out.
         amountKes: r.amountKes,
         payLinkSentAt: r.payLinkSentAt,
@@ -101,8 +105,9 @@ meRouter.get('/history', async (req: UserRequest, res, next) => {
                     splitStartedAt: group?.splitStartedAt ?? null,
                     // Payment is made against the primary row.
                     paymentRegistrationId: primary.id,
-                    // What is charged: with the hire bike booked before paying.
+                    // What M-Pesa asks for (or asked), a bike booked with the entry included.
                     totalAmount: group ? amountDue(group) : rows.reduce((sum, r) => sum + (r.amountKes ?? 0), 0),
+                    bikeAmount: bikeInPrice(group?.pricing),
                     createdAt: primary.createdAt,
                     riders: rows.map(riderView),
                 };
@@ -159,7 +164,7 @@ meRouter.post('/bike-hire', async (req: UserRequest, res, next) => {
         if (entry.status === 'CANCELLED' || reg.status === 'CANCELLED') {
             return res.status(400).json({ error: { code: 'CANCELLED', message: 'This registration is cancelled.' } });
         }
-        if (reg.bikeHire) {
+        if (reg.bikeHire && reg.bikeHire.status !== 'CANCELLED') {
             return res.status(400).json({ error: { code: 'ALREADY_EXISTS', message: 'A bike is already booked for this registration.' } });
         }
 
@@ -172,24 +177,11 @@ meRouter.post('/bike-hire', async (req: UserRequest, res, next) => {
         // The fee is the registration's event's bike hire price; its stock may be limited.
         const event = await eventForYear(reg.eventYear);
         if (await bikesLeft(event) === 0) return res.status(409).json({ error: BIKES_SOLD_OUT });
-        const BIKE_HIRE_FEE = event.bikeHirePrice;
-        const bikeHire = await prisma.bikeHire.create({
-            data: { registrationId: reg.id, amount: BIKE_HIRE_FEE, status: 'PENDING', accountId, eventYear: reg.eventYear },
-        });
-
-        if (unpaid) {
-            // Fold the fee into the entry's own payment. The rider's amount grows by the fee
-            // (totalAmount is the old copy; the database splits a team's over its members).
-            const pricing: Partial<PricingResult> = { ...((entry.pricing as Partial<PricingResult> | null) ?? {}) };
-            pricing.totalAmount = amountDue(entry) + BIKE_HIRE_FEE;
-            pricing.lineItems = [...(pricing.lineItems ?? []), { label: 'Bike Hire', amount: BIKE_HIRE_FEE }];
-            await prisma.registrationGroup.update({ where: { id: entry.id }, data: { pricing: pricing as Prisma.InputJsonValue } });
-            await prisma.registration.update({ where: { id: reg.id }, data: { totalAmount: reg.totalAmount + BIKE_HIRE_FEE } });
-            await syncRiderModel([reg.id]);
-        }
+        const bikeHire = await addBike(reg.id, entry.id, unpaid, event, accountId);
 
         res.status(201).json({ bikeHire, payWithRegistration: unpaid });
     } catch (err) {
+        if (err instanceof DraftError) return res.status(err.status).json({ error: { code: err.code, message: err.message } });
         next(err);
     }
 });
@@ -211,32 +203,9 @@ meRouter.post('/bike-hire/:id/pay', async (req: UserRequest, res, next) => {
             return res.status(400).json({ error: { code: 'PAY_WITH_REGISTRATION', message: 'Pay for the registration; the bike is included.' } });
         }
 
-        if (process.env.PAYMENT_MODE === 'simulate') {
-            const simRef = `SIM-${Date.now()}`;
-            await prisma.bikeHire.update({ where: { id: bikeHire.id }, data: { status: 'PAID', checkoutRequestId: simRef } });
-            await prisma.payment.create({ data: { purpose: 'BIKE_HIRE', bikeHireId: bikeHire.id, registrationId: bikeHire.registrationId, checkoutRequestId: simRef, phone: phoneNumber, amount: bikeHire.amount, status: 'PAID', mpesaReceiptNumber: simRef } });
-            return res.json({ success: true, transactionReference: simRef, message: 'Payment simulated successfully.' });
-        }
-
         const target = { purpose: 'BIKE_HIRE' as const, bikeHireId: bikeHire.id, registrationId: bikeHire.registrationId };
-        const attempt = await beginAttempt(target, bikeHire.amount, phoneNumber);
-        if (attempt.state === 'busy') {
-            return res.status(409).json({ error: { code: 'PAYMENT_IN_PROGRESS', message: 'An M-Pesa prompt was just sent. Complete it on your phone, or wait a minute and try again.', details: { retryAfterSeconds: attempt.retryAfterSeconds } } });
-        }
-        if (attempt.state === 'paid') {
-            return res.status(400).json({ error: { code: 'ALREADY_PAID', message: 'This bike hire is already paid.' } });
-        }
-        const result = await paymentGateway.initiateStkPush({ registrationId: bikeHire.registrationId, amount: bikeHire.amount, phoneNumber }).catch(async (err) => {
-            await attemptRefused(attempt.paymentId, (err as Error).message || 'Payment initiation failed');
-            throw err;
-        });
-        if (!result.success || !result.transactionReference) {
-            await attemptRefused(attempt.paymentId, result.message || 'STK push rejected');
-            return res.status(502).json({ error: { code: 'PAYMENT_FAILED', message: result.message || 'Failed to trigger M-Pesa prompt.' } });
-        }
-        await attemptSent(attempt.paymentId, result.transactionReference);
-        await prisma.bikeHire.update({ where: { id: bikeHire.id }, data: { checkoutRequestId: result.transactionReference } });
-        res.json({ success: true, transactionReference: result.transactionReference, message: result.message });
+        const reply = promptReply(await sendItemPrompt(target, bikeHire.amount, String(phoneNumber)), 502);
+        res.status(reply.status).json(reply.body);
     } catch (err) {
         next(err);
     }

@@ -72,6 +72,14 @@ const schema = z.object({
     // BASE_URL is not checked: Vite/Vitest set it to "/".
 });
 
+/** DTB settings production must have, and what gives a test value away. */
+const DTB_LIVE_SETTINGS: Record<string, (value: string) => boolean> = {
+    DTB_AUTH_URL: v => /\buat\b|dev-portal|localhost/i.test(v),
+    DTB_STK_PUSH_URL: v => /\buat\b|localhost/i.test(v),
+    DTB_BUSINESS_SHORTCODE: v => v === '174379',
+    DTB_ACCOUNT_NUMBER: () => false,
+};
+
 export type ConfigReport = { env: AppEnv; errors: string[]; warnings: string[] };
 
 /** Checks the environment without side effects. */
@@ -123,6 +131,12 @@ export function checkConfig(env: NodeJS.ProcessEnv = process.env): ConfigReport 
         if (isTrue(env.OTP_DEV_ECHO)) errors.push('OTP_DEV_ECHO=true is not allowed in production.');
         if (isTrue(env.MESSAGING_DISABLED)) errors.push('MESSAGING_DISABLED=true is not allowed in production.');
         if (!env.DTB_CLIENT_ID || !env.DTB_CLIENT_SECRET) errors.push('DTB_CLIENT_ID and DTB_CLIENT_SECRET must be set in production.');
+        // Without these the server would quietly use the bank's test system.
+        for (const [key, isTest] of Object.entries(DTB_LIVE_SETTINGS)) {
+            if (!env[key]) errors.push(`${key} must be set in production (DTB's live value).`);
+            else if (isTest(env[key]!)) errors.push(`${key} is DTB's test value; production needs the live one.`);
+        }
+        if (!env.DTB_STATUS_URL) warnings.push('DTB_STATUS_URL is not set: a payment whose answer gets lost is not found by itself. Admins match it by its M-Pesa code.');
         // Unset means dtb, so existing production settings keep working.
         if (env.PAYMENT_PROVIDER === 'sandbox') errors.push('PAYMENT_PROVIDER=sandbox is not allowed in production; production pays through DTB.');
     }

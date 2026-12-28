@@ -2,8 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 
-const runScheduledTasks = vi.fn().mockResolvedValue(undefined);
-vi.mock('../../../services/reminderScheduler.js', () => ({ runScheduledTasks: () => runScheduledTasks() }));
+const runReminders = vi.fn().mockResolvedValue(undefined);
+vi.mock('../../../services/reminderScheduler.js', () => ({ runReminders: () => runReminders() }));
 vi.mock('../../../services/payments.js', () => ({ expireStalePayments: vi.fn().mockResolvedValue(0) }));
 vi.mock('../../../services/cleanup.js', () => ({ cleanupExpiredLogins: vi.fn().mockResolvedValue({}) }));
 
@@ -26,13 +26,13 @@ describe('GET /api/cron/reminders', () => {
         delete process.env.SMTP_HOST;
         delete process.env.SMS_DRIVER;
         process.env.MESSAGING_DISABLED = 'true';
-        runScheduledTasks.mockClear();
+        runReminders.mockClear();
     });
 
     it('refuses calls without the secret', async () => {
         expect((await request(app).get('/api/cron/reminders')).status).toBe(401);
         expect((await request(app).get('/api/cron/reminders').set('Authorization', 'Bearer wrong')).status).toBe(401);
-        expect(runScheduledTasks).not.toHaveBeenCalled();
+        expect(runReminders).not.toHaveBeenCalled();
     });
 
     it('refuses everything when CRON_SECRET is not set', async () => {
@@ -44,7 +44,7 @@ describe('GET /api/cron/reminders', () => {
         const res = await request(app).get('/api/cron/reminders').set(auth);
         expect(res.status).toBe(200);
         expect(res.body).toEqual({ ran: true });
-        expect(runScheduledTasks).toHaveBeenCalledTimes(1);
+        expect(runReminders).toHaveBeenCalledTimes(1);
     });
 
     it('skips unless CRON_REMINDERS_ENABLED=true', async () => {
@@ -52,7 +52,7 @@ describe('GET /api/cron/reminders', () => {
         const res = await request(app).get('/api/cron/reminders').set(auth);
         expect(res.status).toBe(200);
         expect(res.body.skipped).toBeTruthy();
-        expect(runScheduledTasks).not.toHaveBeenCalled();
+        expect(runReminders).not.toHaveBeenCalled();
     });
 
     it('skips when nothing is configured to keep messages away from real people', async () => {
@@ -60,13 +60,13 @@ describe('GET /api/cron/reminders', () => {
         delete process.env.SMS_DRIVER;
         const res = await request(app).get('/api/cron/reminders').set(auth);
         expect(res.body.skipped).toBe('MESSAGING_DISABLED');
-        expect(runScheduledTasks).not.toHaveBeenCalled();
+        expect(runReminders).not.toHaveBeenCalled();
     });
 
     it('skips when messaging is disabled', async () => {
         process.env.MESSAGING_DISABLED = 'true';
         const res = await request(app).get('/api/cron/reminders').set(auth);
         expect(res.body.skipped).toBe('MESSAGING_DISABLED');
-        expect(runScheduledTasks).not.toHaveBeenCalled();
+        expect(runReminders).not.toHaveBeenCalled();
     });
 });

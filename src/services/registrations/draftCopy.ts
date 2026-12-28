@@ -79,7 +79,13 @@ export async function copyFromEntry(accountId: string, event: EventRow, fromEntr
             else await insertRider(tx, entry, p);
         }
 
-        const invites = asInvites.filter(r => r.phoneNumber || r.email);
+        // Pressed twice, or some members already asked by hand: nobody is invited again.
+        const asked = [
+            ...await tx.teamInvite.findMany({ where: { entryId: entry.id, status: { not: 'REVOKED' } }, select: { firstName: true, lastName: true, phone: true, email: true } }),
+            ...(await tx.registration.findMany({ where: { registrationGroupId: entry.id }, select: { firstName: true, lastName: true, phoneNumber: true, email: true } })).slice(1).map(({ phoneNumber, ...r }) => ({ ...r, phone: phoneNumber })),
+        ];
+        const name = (p: { firstName: string | null; lastName: string | null }) => `${p.firstName ?? ''} ${p.lastName ?? ''}`.trim().toLowerCase();
+        const invites = asInvites.filter(r => (r.phoneNumber || r.email) && !asked.some(a => name(a) === name(r) || (!!a.email && a.email === r.email && !name(a))));
         for (const r of asInvites) if (!r.phoneNumber && !r.email) skipped.push({ firstName: r.firstName, lastName: r.lastName, reason: 'NO_CONTACT' });
         if (invites.length) {
             const first = await nextInvitePosition(tx, entry.id);

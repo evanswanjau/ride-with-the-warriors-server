@@ -20,6 +20,8 @@ const DEFAULT_PASSKEY = 'bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ad
 export const LOCAL_PLACEHOLDER_CALLBACK = 'https://example.com/rwtw-sandbox-callback';
 
 export interface StkPushRequest {
+    /** Our reference for the payment (DTB uses it; Daraja answers with its own). */
+    reference?: string;
     registrationId: string;
     amount: number;
     phoneNumber: string;
@@ -28,6 +30,8 @@ export interface StkPushRequest {
 
 export interface StkPushResult {
     success: boolean;
+    /** No clear answer: the prompt may have gone out all the same. */
+    unclear?: boolean;
     transactionReference?: string;
     message?: string;
     rawResponse?: unknown;

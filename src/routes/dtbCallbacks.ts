@@ -32,6 +32,21 @@ export function verifyCallbackKey(req: Request, res: Response, next: NextFunctio
     next();
 }
 
+const PAID_WORDS = ['SUCCESS', 'SUCCESSFUL', 'COMPLETED', 'PAID', '0'];
+const WAITING_WORDS = ['PENDING', 'PROCESSING', 'IN_PROGRESS', 'INITIATED', 'SUBMITTED'];
+
+/**
+ * What the bank's answer means. The status decides; the code counts only when there is no status
+ * (`responseCode: "200"` next to `status: "FAILURE"` says the message is well formed, not that
+ * the rider paid).
+ */
+export function callbackResult(status: unknown, code: unknown): 'paid' | 'failed' | 'waiting' {
+    const word = status === undefined || status === null ? '' : String(status).trim().toUpperCase();
+    if (word === '') return String(code) === '200' ? 'paid' : 'failed';
+    if (PAID_WORDS.includes(word)) return 'paid';
+    return WAITING_WORDS.includes(word) ? 'waiting' : 'failed';
+}
+
 /**
  * Unified DTB STK Push Callback Handler
  * POST /api/dtb/stkpush
@@ -48,7 +63,6 @@ export function verifyCallbackKey(req: Request, res: Response, next: NextFunctio
  * }
  */
 dtbCallbacksRouter.post('/stkpush', verifyCallbackKey, async (req, res) => {
-    console.log('[DTB Unified Callback] Received payload:', JSON.stringify(req.body, null, 2));
 
     // DTB wraps in Body.stkCallback only for Safaricom direct; for Fiorano the body IS the payload.
     const callbackData = req.body.Body?.stkCallback || req.body.stkCallback || req.body;
@@ -64,12 +78,8 @@ dtbCallbacksRouter.post('/stkpush', verifyCallbackKey, async (req, res) => {
     // `??`, not `||`: Daraja reports success as ResultCode 0, which is falsy.
     const rawStatus = callbackData.status ?? callbackData.ResultCode ?? callbackData.result_code;
     const rawCode = callbackData.responseCode || callbackData.ResponseCode;
-    const isSuccess =
-        rawStatus === 'SUCCESS' ||
-        rawStatus === 0 ||
-        rawStatus === '0' ||
-        rawCode === '200' ||
-        rawCode === 200;
+    const result = callbackResult(rawStatus, rawCode);
+    const isSuccess = result === 'paid';
 
     const resultDesc =
         callbackData.responseDescription ||
@@ -90,7 +100,7 @@ dtbCallbacksRouter.post('/stkpush', verifyCallbackKey, async (req, res) => {
     const phone = callbackData.phoneNumber ?? callbackData.PhoneNumber ?? callbackData.msisdn ?? callbackData.MSISDN ?? metaItems.find(i => i.Name === 'PhoneNumber')?.Value ?? null;
 
     console.log(
-        `[DTB Callback] ExternalRef: ${externalReference}, Status: ${rawStatus}, Code: ${rawCode}, Success: ${isSuccess}`
+        `[DTB Callback] ExternalRef: ${externalReference}, Status: ${rawStatus}, Code: ${rawCode}, Result: ${result}`
     );
 
     if (!externalReference) {
@@ -98,8 +108,11 @@ dtbCallbacksRouter.post('/stkpush', verifyCallbackKey, async (req, res) => {
         return res.json({ received: true, error: 'Missing externalReference' });
     }
 
+    // Not the final answer: the payment stays open until that comes.
+    if (result === 'waiting') return res.json({ received: true });
+
     try {
-        const result = await settlePayment({
+        const settled = await settlePayment({
             ref: String(externalReference),
             success: isSuccess,
             reason: isSuccess ? null : (resultDesc ?? null),
@@ -111,8 +124,8 @@ dtbCallbacksRouter.post('/stkpush', verifyCallbackKey, async (req, res) => {
             source: 'callback',
             details: callbackData,
         });
-        if (result === 'unknown') {
-            console.warn(`[DTB Callback] No payment found for externalReference: ${externalReference}`);
+        if (settled === 'unknown') {
+            console.warn(`[DTB Callback] No payment found for externalReference: ${externalReference}${isSuccess ? '; kept for an admin' : ''}`);
             return res.json({ received: true, message: 'No record associated with this externalReference' });
         }
         // A flagged callback is acknowledged too: DTB must not retry it; an admin decides.

@@ -22,7 +22,6 @@ vi.mock('../../services/dtbService.js', () => ({
 import { prisma } from '../../storage/prisma.js';
 import { syncRiderModel } from '../../services/backfills/riderModel.js';
 import { findPaidButUnpaid } from '../../services/repairs/paidRegistrations.js';
-import { createEntry } from '../../services/registrations/entries.js';
 import { adult, callback, cleanEntries, login, request } from '../fixtures/entryFlows.js';
 
 const hasDb = !!process.env.DATABASE_URL;
@@ -173,14 +172,14 @@ describe.skipIf(!hasDb)('Team split payment', () => {
         expect(dtb.refs).toHaveLength(2);
     });
 
-    it('a share paid while the rider is still settling is finished by finishPaidEntries', async () => {
+    it('a share paid while the rider is still settling is finished by finishPaidItems', async () => {
         const team = await readyTeam();
         const sent = await request.post(`/api/v1/entries/${team.entryId}/share-links`).set(team.headers).send({ send: false });
         const r = sent.body.riders[0];
         const old = new Date(Date.now() - 5 * 60_000);
         await prisma.payment.create({ data: { purpose: 'REGISTRATION', registrationId: r.riderId, registrationGroupId: team.entryId, riderShare: true, checkoutRequestId: randomUUID(), phone: PHONE, amount: r.amount, status: 'PAID', mpesaReceiptNumber: 'RCPT1', createdAt: old, updatedAt: old } });
-        const { finishPaidEntries } = await import('../../services/payments.js');
-        expect(await finishPaidEntries()).toBe(1);
+        const { finishPaidItems } = await import('../../services/payments.js');
+        expect(await finishPaidItems()).toBe(1);
         const row = await prisma.registration.findUniqueOrThrow({ where: { id: r.riderId } });
         expect(row).toMatchObject({ status: 'PAID', mpesaCode: 'RCPT1' });
         expect(row.bibNumber).toMatch(/-1$/);
@@ -211,17 +210,6 @@ describe.skipIf(!hasDb)('Team split payment', () => {
         await prisma.payment.create({ data: { purpose: 'REGISTRATION', registrationId: team.riders[0].riderId, registrationGroupId: team.entryId, riderShare: true, checkoutRequestId: randomUUID(), phone: PHONE, amount: 1, status: 'PAID' } });
         expect(await findPaidButUnpaid()).toEqual([]);
         expect((await statuses(team.entryId)).filter(s => s === 'PAID')).toHaveLength(1);
-    });
-
-    it('a team being paid rider by rider is never replaced by the old form', async () => {
-        const team = await partlyPaid();
-        await prisma.payment.deleteMany({ where: { registrationGroupId: team.entryId } });
-        await expect(createEntry({
-            eventYear: team.draft.eventYear, circuitId: 'blitz', type: 'individual', status: 'UNPAID', riderCap: null, bikeHirePrice: 0,
-            accountId: team.accountId, pricing: { totalAmount: 1, lineItems: [] } as never, classifications: [], mpesaCode: null,
-            payload: { riderDetails: adult() } as never,
-        }, [team.entryId])).rejects.toThrow();
-        expect(await statuses(team.entryId)).toHaveLength(team.riders.length);
     });
 
     it('the rider with the hire bike pays for it; the captain cannot add one to an unpaid share', async () => {

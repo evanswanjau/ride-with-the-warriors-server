@@ -8,8 +8,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const FONT_BOLD           = path.join(__dirname, '../assets/BarlowCondensed-Bold.ttf');
 const FONT_EXTRABOLD      = path.join(__dirname, '../assets/BarlowCondensed-ExtraBold.ttf');
-// Italic variants
-const FONT_BOLD_ITALIC      = path.join(__dirname, '../assets/Barlow-BoldItalic.ttf');
 const FONT_EXTRABOLD_ITALIC = path.join(__dirname, '../assets/Barlow-ExtraBoldItalic.ttf');
 
 // Unit converters matching pdfService.ts convention
@@ -37,77 +35,82 @@ export interface BibEntry {
     circuitId: string;
     teamName?: string | null;
     type: string;
+    /** The ride it is for, printed beside the name of the event. */
+    eventYear: number;
 }
 
+/** The code on a bib: opens the rider at the check-in desk (an admin page: others only see a login). */
+export const bibQrUrl = (siteUrl: string, bib: Pick<BibEntry, 'id' | 'eventYear'>) =>
+    `${siteUrl.replace(/\/$/, '')}/admin/checkin?year=${bib.eventYear}&search=${encodeURIComponent(bib.id)}`;
+
+/** Lets payments and everything else have a turn. */
+const breathe = () => new Promise<void>(resolve => setImmediate(resolve));
+
+/** One A4 page per two bibs. The page is given back to the server after every one. */
 export async function generateBibPdf(
     bibs: BibEntry[],
     siteUrl: string,
     onProgress?: (processed: number, total: number) => void,
 ): Promise<Buffer> {
-    // Generate all QR codes up-front as PNG buffers (fast, ~1-2ms each)
-    const qrBuffers = await Promise.all(
-        bibs.map(b =>
-            QRCode.toBuffer(`${siteUrl}/profile/${b.id}`, {
-                width: 80,
-                margin: 1,
-                errorCorrectionLevel: 'H',
-                type: 'png',
-            })
-        )
-    );
-
-    return new Promise<Buffer>((resolve, reject) => {
-        const chunks: Buffer[] = [];
-
-        const doc = new PDFDocument({
-            size: 'A4',
-            margin: 0,
-            info: { Title: 'RWTW 2026 – Race Bibs', Author: 'Ride With The Warriors' },
-        });
-
-        doc.registerFont('Bold', FONT_BOLD);
-        doc.registerFont('ExtraBold', FONT_EXTRABOLD);
-        // Use italic variants if available, otherwise fall back to upright
-        doc.registerFont('Bold-Italic',      fs.existsSync(FONT_BOLD_ITALIC)      ? FONT_BOLD_ITALIC      : FONT_BOLD);
-        doc.registerFont('ExtraBold-Italic', fs.existsSync(FONT_EXTRABOLD_ITALIC) ? FONT_EXTRABOLD_ITALIC : FONT_EXTRABOLD);
-
-        doc.on('data',  (c: Buffer) => chunks.push(c));
-        doc.on('end',   () => resolve(Buffer.concat(chunks)));
-        doc.on('error', reject);
-
-        const totalPages = Math.ceil(bibs.length / 2);
-
-        for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
-            if (pageIdx > 0) doc.addPage();
-
-            const pair = bibs.slice(pageIdx * 2, (pageIdx + 1) * 2);
-
-            pair.forEach((bib, slotIdx) => {
-                renderBib(doc, bib, qrBuffers[pageIdx * 2 + slotIdx], slotIdx * BIB_H);
-            });
-            if (onProgress) onProgress(Math.min((pageIdx + 1) * 2, bibs.length), bibs.length);
-
-            // Dashed cut line between the two A5 halves (only when page is full)
-            if (pair.length === 2) {
-                doc.save()
-                   .dash(mm(1), { space: mm(1) })
-                   .strokeColor('#cccccc')
-                   .lineWidth(0.5)
-                   .moveTo(0, BIB_H)
-                   .lineTo(A4_W, BIB_H)
-                   .stroke()
-                   .restore();
-            }
-        }
-
-        doc.end();
+    const doc = new PDFDocument({
+        size: 'A4',
+        margin: 0,
+        info: { Title: `RWTW ${bibs[0]?.eventYear ?? ''} – Race Bibs`, Author: 'Ride With The Warriors' },
     });
+    const chunks: Buffer[] = [];
+    const finished = new Promise<Buffer>((resolve, reject) => {
+        doc.on('data', (c: Buffer) => chunks.push(c));
+        doc.on('end', () => resolve(Buffer.concat(chunks)));
+        doc.on('error', reject);
+    });
+
+    doc.registerFont('Bold', FONT_BOLD);
+    doc.registerFont('ExtraBold', FONT_EXTRABOLD);
+    // Italic when the file is there, otherwise upright
+    doc.registerFont('ExtraBold-Italic', fs.existsSync(FONT_EXTRABOLD_ITALIC) ? FONT_EXTRABOLD_ITALIC : FONT_EXTRABOLD);
+
+    for (let first = 0; first < bibs.length; first += 2) {
+        if (first > 0) doc.addPage();
+        const pair = bibs.slice(first, first + 2);
+        pair.forEach((bib, slot) => renderBib(doc, bib, bibQrUrl(siteUrl, bib), slot * BIB_H));
+
+        // Dashed cut line between the two A5 halves (only when page is full)
+        if (pair.length === 2) {
+            doc.save()
+               .dash(mm(1), { space: mm(1) })
+               .strokeColor('#cccccc')
+               .lineWidth(0.5)
+               .moveTo(0, BIB_H)
+               .lineTo(A4_W, BIB_H)
+               .stroke()
+               .restore();
+        }
+        onProgress?.(Math.min(first + 2, bibs.length), bibs.length);
+        await breathe();
+    }
+    doc.end();
+    return finished;
+}
+
+/** Draws a QR code as shapes: sharp at any size, and quicker than a picture. */
+function drawQr(doc: PDFKit.PDFDocument, text: string, x: number, y: number, size: number) {
+    const { modules } = QRCode.create(text, { errorCorrectionLevel: 'M' });
+    const cell = size / modules.size;
+    for (let row = 0; row < modules.size; row++) {
+        for (let col = 0; col < modules.size; col++) {
+            if (!modules.get(row, col)) continue;
+            const from = col;
+            while (col + 1 < modules.size && modules.get(row, col + 1)) col++;
+            doc.rect(x + from * cell, y + row * cell, (col - from + 1) * cell, cell);
+        }
+    }
+    doc.fill('#000000');
 }
 
 function renderBib(
     doc: PDFKit.PDFDocument,
     bib: BibEntry,
-    qrBuffer: Buffer,
+    qrText: string,
     y: number,       // top of this A5 bib in pt
 ): void {
 
@@ -133,8 +136,6 @@ function renderBib(
     const scale     = fontSizePt / upm;
     const capH      = capHu * scale;                // visible glyph height in pt
     const ascOffset = (asc - capHu) * scale;        // gap above cap inside line-box
-
-    console.log(`[BibPDF] font metrics  upm=${upm} asc=${asc} capHu=${capHu} scale=${scale.toFixed(4)} capH=${capH.toFixed(1)}pt ascOffset=${ascOffset.toFixed(1)}pt CONT_H=${CONT_H.toFixed(1)}pt`);
 
     const contStart = y + BAND_H;
     // Place line-box so visible cap is centred in CONT_H:
@@ -172,7 +173,7 @@ function renderBib(
 
     // Brand line — ExtraBold Italic white
     doc.font('ExtraBold-Italic').fontSize(brandSz).fillColor('#ffffff');
-    doc.text('RIDE WITH THE WARRIORS 2026', H_PAD, textStartY, { lineBreak: false });
+    doc.text(`RIDE WITH THE WARRIORS ${bib.eventYear}`, H_PAD, textStartY, { lineBreak: false });
 
     // Name line — ExtraBold white
     doc.font('ExtraBold').fontSize(nameSz).fillColor('#ffffff');
@@ -195,13 +196,12 @@ function renderBib(
     doc.restore(); // resets opacity to 1
 
     // ── QR code (right side of footer) ─────────────────────────────────────────
-    // Mirrors: .bib-qr-wrap { padding: 6px; border-radius: 8px } + <QRCodeCanvas size={80} />
-    const qrSize  = px(80);   // 60 pt
-    const qrPad   = px(6);    // 4.5 pt
-    const bgSize  = qrSize + qrPad * 2;
-    const bgX     = A4_W - H_PAD - bgSize;
-    const bgY     = footerY + (FOOT_H - bgSize) / 2;
+    // As big as the footer allows; the white frame is the quiet zone a scanner needs.
+    const bgSize = FOOT_H - px(6);
+    const qrPad  = px(8);
+    const bgX    = A4_W - H_PAD - bgSize;
+    const bgY    = footerY + (FOOT_H - bgSize) / 2;
 
     doc.roundedRect(bgX, bgY, bgSize, bgSize, px(8)).fill('#ffffff');
-    doc.image(qrBuffer, bgX + qrPad, bgY + qrPad, { width: qrSize });
+    drawQr(doc, qrText, bgX + qrPad, bgY + qrPad, bgSize - qrPad * 2);
 }

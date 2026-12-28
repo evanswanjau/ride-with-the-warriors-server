@@ -21,7 +21,7 @@ npm run build
 
 # Reload the PM2 process
 echo "🔄 Reloading PM2 process..."
-# Try to reload by name, or if not found, use the current directory context
-pm2 reload 0 --update-env || pm2 start dist/index.js --name ride-with-the-warriors-server
+# By name, never by number: another app on this machine may be number 0. Settings: ecosystem.config.cjs.
+pm2 startOrReload ecosystem.config.cjs --update-env
 
 echo "✅ Deployment complete!"

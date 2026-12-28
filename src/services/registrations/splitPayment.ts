@@ -17,10 +17,11 @@ import type { Registration, RegistrationGroup } from '../../generated/client/ind
 import { prisma } from '../../storage/prisma.js';
 import { LOCKED_TX } from '../numbering.js';
 import { eventForYear } from '../events.js';
+import { IN_FLIGHT_MS } from '../payments.js';
 import { holdRiderPlace, releaseRiderPlace } from '../riderCap.js';
 import { amountDue } from './entries.js';
 import { DraftError } from './drafts.js';
-import { hashToken, newToken, payLink, queueLinkMessage } from './entryMessages.js';
+import { hashToken, newToken, payLink, messagesTo, queueLinkMessage, sendableLinks } from './entryMessages.js';
 import { capRefusal, freshDraft, missingForPayment, refusal, sendPrompt, type PaymentReply } from './entryPayment.js';
 import { splitEvenly } from './riderRows.js';
 import { settleRiderPaid } from './settlement.js';
@@ -36,7 +37,7 @@ const ordered = [{ position: { sort: 'asc' as const, nulls: 'last' as const } },
  * Fixes the team and shares the price out (once). Refuses an entry that is not a team paying
  * rider by rider, is not complete, is free, or has a whole-team prompt out or paid.
  */
-async function fixTeam(stored: RegistrationGroup): Promise<RegistrationGroup> {
+export async function fixTeam(stored: RegistrationGroup): Promise<RegistrationGroup> {
     if (!isSplit(stored)) throw new DraftError(409, 'NOT_SPLIT', 'The captain pays for this team. Choose "Each rider pays for themselves" first.');
     if (stored.status !== 'UNPAID') throw new DraftError(409, 'ALREADY_PAID', 'This entry is already paid.');
     if (stored.splitStartedAt) return stored;
@@ -50,7 +51,7 @@ async function fixTeam(stored: RegistrationGroup): Promise<RegistrationGroup> {
     const fixed = await prisma.$transaction(async (tx) => {
         const locked = await tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "RegistrationGroup" WHERE "id" = ${entry.id} AND "status" = 'UNPAID' AND "splitStartedAt" IS NULL FOR UPDATE`;
         if (locked.length === 0) return null; // fixed (or paid) by another request just now
-        if (await tx.payment.count({ where: { registrationGroupId: entry.id, riderShare: false, status: { in: ['PENDING', 'PAID'] } } })) {
+        if (await tx.payment.count({ where: { registrationGroupId: entry.id, riderShare: false, bikeHireId: null, OR: [{ status: 'PENDING', createdAt: { gt: new Date(Date.now() - IN_FLIGHT_MS) } }, { status: 'FLAGGED' }, { status: 'PAID', problemResolvedAt: null }] } })) {
             throw new DraftError(409, 'PAYMENT_IN_PROGRESS', 'A payment for the whole team is in progress.');
         }
         const riders = await tx.registration.findMany({ where: { registrationGroupId: entry.id, status: { not: 'CANCELLED' } }, orderBy: ordered, select: { id: true, bikeHire: { select: { amount: true, status: true } } } });
@@ -72,13 +73,21 @@ async function ownedSplitEntry(accountId: string, entryId: string) {
 
 type SentLink = { riderId: string; firstName: string; amount: number; link: string; sentTo: ('SMS' | 'EMAIL')[] };
 
-async function sendRiderLink(entry: RegistrationGroup, rider: Registration, eventName: string, send: boolean): Promise<SentLink> {
+/** A new pay link for a rider's share; the one before stops working. */
+export async function makeShareLink(riderId: string): Promise<string> {
     const { token, hash } = newToken(PAY_TOKEN_BYTES);
-    const updated = await prisma.registration.update({ where: { id: rider.id }, data: { payLinkHash: hash, payLinkSentAt: new Date() } });
-    const link = payLink(token);
+    await prisma.registration.update({ where: { id: riderId }, data: { payLinkHash: hash, payLinkSentAt: new Date() } });
+    return payLink(token);
+}
+
+const shareKey = (riderId: string) => `team-share:${riderId}`;
+
+async function sendRiderLink(entry: RegistrationGroup, rider: Registration, eventName: string, send: boolean): Promise<SentLink> {
+    const link = await makeShareLink(rider.id);
     const amount = rider.amountKes ?? 0;
     const team = entry.teamName ? `team ${entry.teamName}` : 'your team';
     const sentTo = send ? await queueLinkMessage({
+        accountId: entry.accountId!, linkKey: shareKey(rider.id),
         phone: rider.phoneNumber, email: rider.email, link,
         sms: `Hi ${rider.firstName}, pay your KES ${amount} share for ${team} at ${eventName} here:`,
         subject: `Pay your share for ${eventName}`,
@@ -86,7 +95,7 @@ async function sendRiderLink(entry: RegistrationGroup, rider: Registration, even
         body: `Hi ${rider.firstName}, your captain entered ${team} for ${eventName}. Each rider pays their own share: pay KES ${amount} by M-Pesa from this link. Your bib number is given once your share is paid.`,
         button: 'Pay my share',
         template: 'team-share',
-        dedupeKey: `team-share:${rider.id}:${updated.payLinkSentAt!.getTime()}`,
+        dedupeKey: `team-share:${rider.id}:${hashToken(link).slice(0, 16)}`,
     }) : [];
     return { riderId: rider.id, firstName: rider.firstName, amount, link, sentTo };
 }
@@ -107,8 +116,10 @@ export async function sendShareLinks(accountId: string, entryId: string, opts: {
         throw new DraftError(409, 'ALREADY_PAID', 'This rider has paid.');
     }
     const event = await eventForYear(entry.eventYear);
+    const send = opts.send !== false;
+    const due = !send ? riders : (await sendableLinks(accountId, riders.map(r => ({ rider: r, linkKey: shareKey(r.id), messages: messagesTo({ phone: r.phoneNumber, email: r.email }) })))).map(d => d.rider);
     const links: SentLink[] = [];
-    for (const r of riders) links.push(await sendRiderLink(entry, r, event.name, opts.send !== false));
+    for (const r of due) links.push(await sendRiderLink(entry, r, event.name, send));
     return { entryId: entry.id, riders: links };
 }
 
@@ -120,7 +131,7 @@ async function promptShare(entry: RegistrationGroup, riderId: string, phoneNumbe
     if (rider.status === 'CANCELLED') return refusal(409, 'CANCELLED', 'This registration is cancelled.');
     if (rider.status !== 'UNPAID') return paid;
     // Paid while the rider is still being settled: never ask for the money twice.
-    if (await prisma.payment.count({ where: { registrationId: rider.id, riderShare: true, status: 'PAID' } })) return paid;
+    if (await prisma.payment.count({ where: { registrationId: rider.id, riderShare: true, status: 'PAID', problem: null } })) return paid;
     const amount = rider.amountKes ?? 0;
     if (amount === 0) {
         await settleRiderPaid(rider.id, null);
@@ -134,10 +145,7 @@ async function promptShare(entry: RegistrationGroup, riderId: string, phoneNumbe
         if (refused) return refused;
         throw err;
     }
-    return sendPrompt({ purpose: 'REGISTRATION', entryId: entry.id, registrationId: rider.id, riderShare: true }, amount, phoneNumber, {
-        release: () => releaseRiderPlace(rider.id),
-        settleSimulated: receipt => settleRiderPaid(rider.id, receipt),
-    });
+    return sendPrompt({ purpose: 'REGISTRATION', entryId: entry.id, registrationId: rider.id, riderShare: true }, amount, phoneNumber, () => releaseRiderPlace(rider.id));
 }
 
 /** The captain (the entry's account) pays one rider's share. Fixes the team on first use. */

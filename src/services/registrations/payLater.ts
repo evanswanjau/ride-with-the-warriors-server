@@ -10,12 +10,19 @@ import { prisma } from '../../storage/prisma.js';
 import { eventForYear } from '../events.js';
 import { amountDue } from './entries.js';
 import { DraftError } from './drafts.js';
-import { hashToken, newToken, payLink, queueLinkMessage } from './entryMessages.js';
+import { hashToken, newToken, messagesTo, payLink, queueLinkMessage, sendableLinks } from './entryMessages.js';
 import { missingForPayment, SPLIT_PAYMENT, startEntryPayment, type PaymentReply } from './entryPayment.js';
 import { isSplit, payShareByLink, sharePage } from './splitPayment.js';
 
 /** 12 random bytes: a 16-character link token, short enough for an SMS. */
 const PAY_TOKEN_BYTES = 12;
+
+/** A new pay link for an entry; the one before stops working. */
+export async function makePayLink(entryId: string): Promise<string> {
+    const { token, hash } = newToken(PAY_TOKEN_BYTES);
+    await prisma.registrationGroup.update({ where: { id: entryId }, data: { payLinkHash: hash, payLinkSentAt: new Date() } });
+    return payLink(token);
+}
 
 /** Makes (or replaces) the entry's pay link and sends it to `phone` or the account's contacts. */
 export async function sendPayLink(accountId: string, entryId: string, opts: { phone?: string | null; send?: boolean } = {}) {
@@ -30,14 +37,17 @@ export async function sendPayLink(accountId: string, entryId: string, opts: { ph
     const missing = await missingForPayment(entry, event);
     if (missing.length) throw new DraftError(409, 'ENTRY_INCOMPLETE', missing[0].message, { missing });
 
-    const { token, hash } = newToken(PAY_TOKEN_BYTES);
-    const updated = await prisma.registrationGroup.update({ where: { id: entry.id }, data: { payLinkHash: hash, payLinkSentAt: new Date() } });
-    const link = payLink(token);
+    const linkKey = `pay-later:${entry.id}`;
+    const account = await prisma.account.findUniqueOrThrow({ where: { id: accountId }, select: { firstName: true, phone: true, email: true } });
+    const send = opts.send !== false;
+    // Refused before the link is replaced: the one the person has must keep working.
+    if (send) await sendableLinks(accountId, [{ linkKey, messages: messagesTo({ phone: opts.phone ?? account.phone, email: account.email }) }]);
+    const link = await makePayLink(entry.id);
     let sentTo: ('SMS' | 'EMAIL')[] = [];
-    if (opts.send !== false) {
-        const account = await prisma.account.findUniqueOrThrow({ where: { id: accountId }, select: { firstName: true, phone: true, email: true } });
+    if (send) {
         const amount = amountDue(entry);
         sentTo = await queueLinkMessage({
+            accountId, linkKey,
             phone: opts.phone ?? account.phone, email: account.email, link,
             sms: `Hi ${account.firstName}, pay KES ${amount} for your ${event.name} entry here:`,
             subject: `Pay for your ${event.name} entry`,
@@ -45,7 +55,7 @@ export async function sendPayLink(accountId: string, entryId: string, opts: { ph
             body: `Hi ${account.firstName}, your ${event.name} entry is saved. Pay KES ${amount} by M-Pesa from this link when you are ready. Bib numbers are given once the entry is paid.`,
             button: 'Pay now',
             template: 'pay-later',
-            dedupeKey: `pay-later:${entry.id}:${updated.payLinkSentAt!.getTime()}`,
+            dedupeKey: `pay-later:${entry.id}:${hashToken(link).slice(0, 16)}`,
         });
     }
     return { link, sentTo };

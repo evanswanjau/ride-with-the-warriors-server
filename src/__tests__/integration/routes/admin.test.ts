@@ -90,6 +90,7 @@ vi.mock('../../../storage/prisma.js', () => ({
         pricingCategory: {
             findMany: vi.fn().mockResolvedValue(mockPricingCategories),
         },
+        adminAuditLog: { create: vi.fn().mockResolvedValue({}) },
         $queryRaw: vi.fn().mockResolvedValue([{ '1': 1 }]),
     },
 }));

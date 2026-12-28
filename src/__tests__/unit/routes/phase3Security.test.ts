@@ -76,6 +76,7 @@ describe('SMTP TLS', () => {
         const prod = {
             APP_ENV: 'production', DATABASE_URL: 'postgresql://u:p@db.example.com:5432/postgres', APP_URL: 'https://api.example.com',
             DTB_CALLBACK_SECRET: secret, OTP_PEPPER: secret, DTB_CLIENT_ID: 'id', DTB_CLIENT_SECRET: 's',
+            DTB_AUTH_URL: 'https://live.dtb.example/auth', DTB_STK_PUSH_URL: 'https://live.dtb.example/stk', DTB_BUSINESS_SHORTCODE: '400200', DTB_ACCOUNT_NUMBER: '0100000001',
         };
         expect(checkConfig(prod).errors).toEqual([]);
         expect(checkConfig({ ...prod, SMTP_TLS_INSECURE: 'true' }).errors.join(' ')).toMatch(/SMTP_TLS_INSECURE/);

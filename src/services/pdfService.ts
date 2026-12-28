@@ -1,6 +1,7 @@
 import PDFDocument from 'pdfkit';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import type { MailEvent } from './emailLayout.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -9,13 +10,13 @@ const LOGO_PATH = path.join(__dirname, '../assets/logo.png');
 const FONT_BOLD = path.join(__dirname, '../assets/BarlowCondensed-Bold.ttf');
 const FONT_EXTRABOLD = path.join(__dirname, '../assets/BarlowCondensed-ExtraBold.ttf');
 
-/** The ride the tickets are for; the raffle is drawn on ride day. */
-export type TicketRide = { year: number; name: string; date: Date | null };
-
-/** "09 MAY 2027" */
-const drawDate = (date: Date | null) => (date
-    ? `${String(date.getUTCDate()).padStart(2, '0')} ${date.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' }).toUpperCase()} ${date.getUTCFullYear()}`
-    : 'RIDE DAY');
+// ── Event ───────────────────────────────────────────────────────────
+/** The words on a ticket that come from the Events page. The draw is on the ride day. */
+export function ticketWords(event: Pick<MailEvent, 'name' | 'year' | 'date'>) {
+    const day = event.date?.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).toUpperCase();
+    return { title: `${event.name} – Raffle Tickets`, entry: `OFFICIAL ENTRY ${event.year}`, draw: day ? `DRAW DATE: ${day}` : 'DRAW ON THE RIDE DAY' };
+}
+type TicketWords = ReturnType<typeof ticketWords>;
 
 // ── Unit helpers ──────────────────────────────────────────────────────────────
 const mm = (val: number) => val * 2.83465;  // mm → pt
@@ -36,7 +37,8 @@ export interface RaffleTicketForPdf {
 }
 
 // ── Main export ───────────────────────────────────────────────────────────────
-export function generateRaffleTicketPdf(tickets: RaffleTicketForPdf[], ride: TicketRide): Promise<Buffer> {
+export function generateRaffleTicketPdf(tickets: RaffleTicketForPdf[], event: Pick<MailEvent, 'name' | 'year' | 'date'>): Promise<Buffer> {
+    const words = ticketWords(event);
     return new Promise((resolve, reject) => {
         const chunks: Buffer[] = [];
 
@@ -44,7 +46,7 @@ export function generateRaffleTicketPdf(tickets: RaffleTicketForPdf[], ride: Tic
             size: 'A4',
             margin: 0,
             info: {
-                Title: `${ride.name} – Raffle Tickets`,
+                Title: words.title,
                 Author: 'Ride With The Warriors',
             },
         });
@@ -68,7 +70,7 @@ export function generateRaffleTicketPdf(tickets: RaffleTicketForPdf[], ride: Tic
             const x = PAGE_MARGIN + col * TICKET_W;
             const y = PAGE_MARGIN + row * TICKET_H;
 
-            renderTicket(doc, ticket, ride, x, y, TICKET_W);
+            renderTicket(doc, ticket, words, x, y, TICKET_W);
         });
 
         doc.end();
@@ -79,7 +81,7 @@ export function generateRaffleTicketPdf(tickets: RaffleTicketForPdf[], ride: Tic
 function renderTicket(
     doc: PDFKit.PDFDocument,
     ticket: RaffleTicketForPdf,
-    ride: TicketRide,
+    words: TicketWords,
     x: number,
     y: number,
     w: number,
@@ -165,21 +167,21 @@ function renderTicket(
     const tagH = mm(4);
     const tagW = mm(26);  // ~74px
 
-    // Black "OFFICIAL ENTRY 2027" pill
+    // Black "OFFICIAL ENTRY <year>" pill
     doc.rect(x + PAD, footerY, tagW, tagH).fill('#000000');
 
     doc.font('Barlow-ExtraBold')
         .fontSize(px(9))
         .fillColor('#ffffff')
-        .text(`OFFICIAL ENTRY ${ride.year}`, x + PAD + mm(1.5), footerY + mm(0.9), {
+        .text(words.entry, x + PAD + mm(1.5), footerY + mm(0.9), {
             lineBreak: false,
         });
 
-    // "DRAW DATE: 09 MAY 2027" — right-aligned
+    // The draw date, right-aligned
     doc.font('Barlow-Bold')
         .fontSize(px(9))
         .fillColor('#000000')
-        .text(`DRAW DATE: ${drawDate(ride.date)}`, contentX, footerY + mm(0.9), {
+        .text(words.draw, contentX, footerY + mm(0.9), {
             width: contentW,
             align: 'right',
             lineBreak: false,

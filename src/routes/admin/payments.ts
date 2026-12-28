@@ -1,91 +1,24 @@
-import { Router } from 'express';
-import type { PaymentState, Prisma } from '../../generated/client/index.js';
+import { Router, type NextFunction, type Response } from 'express';
+import { z } from 'zod';
+import type { PaymentState } from '../../generated/client/index.js';
 import { prisma } from '../../storage/prisma.js';
 import { requireAdmin, type AuthenticatedRequest } from '../../middleware/auth.js';
 import { reconcilePayments, unresolvedExpired } from '../../services/reconciliation.js';
 import { resolveFlaggedPayment } from '../../services/payments.js';
+import { MoneyError, recordHandPayment, resolveProblem, resolveUnmatched, unmatchedMoney } from '../../services/moneyTools.js';
 import { yearParam } from '../../services/events.js';
-
-const STATES: PaymentState[] = ['PENDING', 'PAID', 'FAILED', 'EXPIRED', 'FLAGGED'];
-
-/** Payments for items of one event year: its entries, donations, bike hires and raffle tickets. */
-function yearWhere(year: number | undefined): Prisma.PaymentWhereInput {
-    if (!year) return {};
-    return {
-        OR: [
-            { registrationGroup: { eventYear: year } },
-            { donation: { eventYear: year } },
-            { bikeHire: { eventYear: year } },
-            { raffleTickets: { some: { raffleTicket: { eventYear: year } } } },
-        ],
-    };
-}
+import { pageOf } from '../../services/adminFilters.js';
+import { paymentList, paymentYearWhere } from '../../services/adminPayments.js';
 
 export const adminPaymentsRouter = Router();
 
-// List all payment records with optional filters
+// Payments, newest first, with the numbers for the page's tabs and filters. Takes year, status,
+// problem, purpose, search, dateFrom, dateTo (services/adminPayments.ts), page and limit.
 adminPaymentsRouter.get('/', requireAdmin, async (req, res) => {
     try {
-        const page = Number(req.query.page) || 1;
-        const limit = Number(req.query.limit) || 50;
-        const skip = (page - 1) * limit;
-
-        const { status, registrationId, search, dateFrom, dateTo } = req.query;
-
-        // ?year=2026 limits the list to one event; every year by default.
-        const where: Prisma.PaymentWhereInput = { AND: [yearWhere(yearParam(req.query.year))] };
-        if (status) {
-            const state = String(status).toUpperCase() as PaymentState;
-            // An unknown status matches nothing, as the text column did.
-            where.state = STATES.includes(state) ? state : { in: [] };
-        }
-        if (registrationId) where.registrationId = String(registrationId);
-        if (search) {
-            const s = String(search).trim();
-            where.OR = [
-                { mpesaReceiptNumber: { contains: s, mode: 'insensitive' } },
-                { phone: { contains: s } },
-            ];
-        }
-        if (dateFrom || dateTo) {
-            where.createdAt = {};
-            if (dateFrom) where.createdAt.gte = new Date(String(dateFrom));
-            if (dateTo) {
-                const d = new Date(String(dateTo));
-                d.setHours(23, 59, 59, 999);
-                where.createdAt.lte = d;
-            }
-        }
-
-        const [payments, total] = await Promise.all([
-            prisma.payment.findMany({
-                where,
-                skip,
-                take: limit,
-                orderBy: { createdAt: 'desc' },
-                include: { raffleTickets: { select: { raffleTicket: { select: { ticketNumber: true } } } } },
-            }),
-            prisma.payment.count({ where }),
-        ]);
-
-        // Show the numbers people know (bib / ticket number) next to each payment.
-        const regIds = [...new Set(payments.map(p => p.registrationId).filter((id): id is string => !!id))];
-        const regs = regIds.length ? await prisma.registration.findMany({ where: { id: { in: regIds } }, select: { id: true, bibNumber: true } }) : [];
-        const bibById = new Map(regs.map(r => [r.id, r.bibNumber]));
-
-        res.json({
-            payments: payments.map(({ raffleTickets, ...p }) => ({
-                ...p,
-                bibNumber: p.registrationId ? bibById.get(p.registrationId) ?? null : null,
-                ticketNumbers: raffleTickets.map(j => j.raffleTicket.ticketNumber).filter(Boolean),
-            })),
-            pagination: {
-                total,
-                pages: Math.ceil(total / limit),
-                page,
-                limit,
-            },
-        });
+        const { skip, limit, answer } = pageOf(req.query, 50);
+        const list = await paymentList(req.query, skip, limit);
+        res.json({ ...list, pagination: answer(list.totals.count) });
     } catch (error) {
         console.error('[Admin Payments] Fetch error:', error);
         res.status(500).json({ error: { code: 'INTERNAL', message: 'Failed to fetch payments' } });
@@ -96,7 +29,7 @@ adminPaymentsRouter.get('/', requireAdmin, async (req, res) => {
 // ?year=2026 for one event's payments; every year by default.
 adminPaymentsRouter.get('/stats/summary', requireAdmin, async (req, res) => {
     try {
-        const inYear = yearWhere(yearParam(req.query.year));
+        const inYear = paymentYearWhere(yearParam(req.query.year));
         const [byState, revenueResult] = await Promise.all([
             prisma.payment.groupBy({ by: ['state'], where: inYear, _count: true }),
             prisma.payment.aggregate({ where: { AND: [inYear, { state: 'PAID' }] }, _sum: { amountKes: true } }),
@@ -207,3 +140,62 @@ adminPaymentsRouter.post('/:id/resolve', requireAdmin, async (req: Authenticated
         next(err);
     }
 });
+
+// ─── Money outside the prompts (src/services/moneyTools.ts) ─────────────────
+
+const note = z.string().trim().min(3, 'Write a short note').max(500);
+const amountKes = z.number({ invalid_type_error: 'Enter the amount in whole shillings', required_error: 'Enter the amount' }).int('Enter the amount in whole shillings').min(1).max(10_000_000);
+/** One of the four: what the money is for. */
+const item = {
+    registrationId: z.string().trim().min(1).optional(),
+    raffleTicketIds: z.array(z.string().trim().min(1)).min(1).max(50).optional(),
+    donationId: z.string().trim().min(1).optional(),
+    bikeHireId: z.string().trim().min(1).optional(),
+};
+const oneItem = (v: { registrationId?: string; raffleTicketIds?: string[]; donationId?: string; bikeHireId?: string }) =>
+    [v.registrationId, v.raffleTicketIds, v.donationId, v.bikeHireId].filter(Boolean).length === 1;
+const ONE_ITEM = 'Say what the money is for: one entry, raffle tickets, a donation or a bike hire';
+const matchSchema = z.object({ ...item, mpesaCode: z.string().trim().regex(/^[A-Za-z0-9]{8,15}$/, 'Enter the M-Pesa code, like TLS4ABC123'), amountKes, note }).strict().refine(oneItem, ONE_ITEM);
+const recordSchema = z.object({ ...item, method: z.enum(['CASH', 'BANK']), reference: z.string().trim().max(60).optional(), amountKes, note }).strict().refine(oneItem, ONE_ITEM);
+const problemSchema = z.object({ action: z.enum(['refunded', 'ok']), note, amountKes: amountKes.optional() }).strict();
+
+const moneyAction = <T extends z.ZodTypeAny>(schema: T, run: (body: z.infer<T>, req: AuthenticatedRequest, res: Response) => Promise<unknown>) =>
+    async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+        try {
+            const body = schema.safeParse(req.body ?? {});
+            if (!body.success) return res.status(400).json({ error: { code: 'VALIDATION', message: body.error.issues[0]?.message ?? 'Invalid details' } });
+            await run(body.data, req, res);
+        } catch (err) {
+            if (err instanceof MoneyError) return res.status(err.status).json({ error: { code: err.code, message: err.message } });
+            next(err);
+        }
+    };
+
+/** M-Pesa money we never heard about: the payer has the code. Pays the item with its confirmations. */
+adminPaymentsRouter.post('/match', requireAdmin, moneyAction(matchSchema, async ({ mpesaCode, ...body }, req, res) => {
+    res.status(201).json({ payment: await recordHandPayment({ ...body, method: 'MPESA', receipt: mpesaCode }, req.admin!.email) });
+}));
+
+/** Cash or a bank transfer. */
+adminPaymentsRouter.post('/record', requireAdmin, moneyAction(recordSchema, async ({ reference, ...body }, req, res) => {
+    res.status(201).json({ payment: await recordHandPayment({ ...body, receipt: reference || null }, req.admin!.email) });
+}));
+
+/** Closes a payment that was paid twice, for something cancelled or gone, or with the wrong amount. */
+adminPaymentsRouter.post('/:id/problem', requireAdmin, moneyAction(problemSchema, async (body, req, res) => {
+    res.json({ payment: await resolveProblem(req.params.id, body.action, req.admin!.email, body.note, body.amountKes) });
+}));
+
+/** Money that came in for a reference we do not know (`?all=1` includes closed ones). */
+adminPaymentsRouter.get('/unmatched', requireAdmin, async (req, res, next) => {
+    try {
+        res.json({ unmatched: await unmatchedMoney(!!req.query.all) });
+    } catch (err) {
+        next(err);
+    }
+});
+
+adminPaymentsRouter.post('/unmatched/:id/close', requireAdmin, moneyAction(z.object({ note }).strict(), async (body, req, res) => {
+    if (!await resolveUnmatched(req.params.id, req.admin!.email, body.note)) throw new MoneyError(404, 'NOT_FOUND', 'Not found, or already closed');
+    res.json({ ok: true });
+}));

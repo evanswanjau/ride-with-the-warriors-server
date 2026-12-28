@@ -135,6 +135,7 @@ vi.mock('../../../storage/prisma.js', () => ({
         // No Event rows: the 2026 fallback event applies.
         event: {
             findFirst: vi.fn().mockResolvedValue(null),
+            findMany: vi.fn().mockResolvedValue([]),
             findUnique: vi.fn().mockResolvedValue(null),
         },
         registration: {
