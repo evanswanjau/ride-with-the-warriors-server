@@ -10,7 +10,7 @@ import { together } from '../utils/together.js';
 import { createHash } from 'crypto';
 import type { Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
-import { normalizeEmail, normalizePhone } from '../utils/identity.js';
+import { normalizeEmail, smsNumber } from '../utils/identity.js';
 import { listOf, type ListQuery } from './adminFilters.js';
 import { sendBulkCustomEmail } from './emailService.js';
 import { currentEvent, yearParam } from './events.js';
@@ -148,14 +148,6 @@ async function openingPeople(year: number): Promise<Person[]> {
 function person(id: string, first: string | null, last: string | null, phone: string | null, email: string | null, number?: string | null): Person {
     const [firstName, lastName] = [text(first), text(last)];
     return { id, name: `${firstName} ${lastName}`.trim(), firstName, lastName, phone, email, number: number ?? '' };
-}
-
-/** A number an SMS can go to: a Kenyan mobile, or a whole number of another country. Null for anything else. */
-function smsNumber(raw: string | null): string | null {
-    const kenyan = normalizePhone(raw);
-    if (kenyan) return kenyan;
-    const digits = (raw ?? '').replace(/\D/g, '');
-    return digits.length >= 10 && !/^(0|254)/.test(digits) ? digits : null;
 }
 
 /* ── What ───────────────────────────────────────────────────────────── */

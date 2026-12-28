@@ -37,6 +37,8 @@ export type SerializedAttachment = { filename?: string; contentType?: string; en
 export type EmailPayload = {
     from?: string; to: string | string[]; cc?: string | string[]; bcc?: string | string[]; replyTo?: string;
     subject?: string; text?: string; html?: string; attachments?: SerializedAttachment[];
+    /** Extra mail headers, e.g. List-Unsubscribe. */
+    headers?: Record<string, string>;
 };
 
 /** Delay before attempt n+1, indexed by the number of attempts made so far minus one. */
@@ -419,7 +421,7 @@ export function serializeMail(mail: MailInput): EmailPayload {
     }
     const payload: EmailPayload = {
         from: mail.from, to: mail.to as EmailPayload['to'], cc: mail.cc, bcc: mail.bcc, replyTo: mail.replyTo,
-        subject: mail.subject, text: mail.text, html: mail.html,
+        subject: mail.subject, text: mail.text, html: mail.html, headers: mail.headers,
         ...(attachments.length ? { attachments } : {}),
     };
     // JSON drops undefined keys, so the stored row only has what was set.

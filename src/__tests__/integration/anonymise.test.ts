@@ -29,6 +29,7 @@ async function wipe() {
     await prisma.paymentFlag.deleteMany({});
     await prisma.payment.deleteMany({});
     await prisma.notification.deleteMany({});
+    await prisma.contactOptOut.deleteMany({});
     await prisma.adminAuditLog.deleteMany({});
     await prisma.registration.deleteMany({});
     await prisma.registrationGroup.deleteMany({});
@@ -44,6 +45,7 @@ describe.skipIf(!hasDb)('anonymise.sql', () => {
     beforeAll(async () => {
         await wipe();
         const account = await prisma.account.create({ data: { firstName: 'Jane', lastName: 'Rider', email: EMAIL, phone: PHONE } });
+        await prisma.contactOptOut.create({ data: { id: 'anon-optout', contact: EMAIL, channel: 'EMAIL' } });
         // Two people who share an ID number (2026 captains often typed one for the whole team).
         const riders = [{ firstName: 'Asha', lastName: 'Rider' }, { firstName: 'Bela', lastName: 'Rider' }];
         for (const [i, t] of riders.entries()) {
