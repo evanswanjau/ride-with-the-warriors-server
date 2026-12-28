@@ -42,7 +42,7 @@ async function targetOf(item: PaidItem): Promise<PaymentTarget> {
         if (!rider || !entry) throw notFound('Registration');
         if (entry.status === 'UNPAID') {
             if (isSplit(entry)) {
-                await fixTeam(entry);
+                await fixTeam(entry, true);
                 return { purpose: 'REGISTRATION', entryId: entry.id, registrationId: rider.id, riderShare: true };
             }
             const event = await eventForYear(entry.eventYear);

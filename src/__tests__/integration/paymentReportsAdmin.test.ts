@@ -109,6 +109,16 @@ describe.skipIf(!process.env.DATABASE_URL)('payment reports: deciding', () => {
             expect(await list()).toEqual([]);
         });
 
+        it('a share reported before the captain made the links', async () => {
+            await request.put('/api/v1/entries/draft').set(s.headers).send({ circuitId: 'recon', type: 'team', teamName: 'Hawks', payMode: 'EACH' });
+            let ready;
+            for (let i = 0; i < 8 && !ready?.ready; i++) ready = (await request.post('/api/v1/entries/draft/riders').set(s.headers).send({ rider: adult({ gender: i % 2 ? 'male' : 'female' }) })).body.draft;
+            const registrationId = ready.riders[0].id as string;
+            const id = await send({ id: registrationId, due: 2000, body: { registrationId } });
+            expect((await decide(id, 'approve')).status).toBe(201);
+            expect((await only()).status).toBe('APPROVED');
+        });
+
         it('an admin may also use Record payment: the report then closes by itself', async () => {
             const item = await draft();
             await send(item);

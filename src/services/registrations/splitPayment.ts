@@ -66,12 +66,12 @@ export async function dueFor(entry: RegistrationGroup, riderId: string): Promise
  * Fixes the team and shares the price out (once). Refuses an entry that is not a team paying
  * rider by rider, is not complete, is free, or has a whole-team prompt out or paid.
  */
-export async function fixTeam(stored: RegistrationGroup): Promise<RegistrationGroup> {
+export async function fixTeam(stored: RegistrationGroup, byHand = false): Promise<RegistrationGroup> {
     if (!isSplit(stored)) throw new DraftError(409, 'NOT_SPLIT', 'The captain pays for this team. Choose "Each rider pays for themselves" first.');
     if (stored.status !== 'UNPAID') throw new DraftError(409, 'ALREADY_PAID', 'This entry is already paid.');
     if (stored.splitStartedAt) return stored;
     const event = await eventForYear(stored.eventYear);
-    const entry = await freshDraft(stored, event);
+    const entry = await freshDraft(stored, event, byHand);
     const missing = await missingForPayment(entry, event);
     if (missing.length) throw new DraftError(409, 'ENTRY_INCOMPLETE', missing[0].message, { missing });
     const total = amountDue(entry);
