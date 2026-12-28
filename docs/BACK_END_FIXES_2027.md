@@ -38,7 +38,7 @@ Removed: `POST /registrations` (answers 410) and `POST /admin/email/send-confirm
 1. Back up the database. Then run `npx prisma migrate deploy`. The migration `20261228010000_back_end_fixes` adds columns and tables and turns on row level security for every table.
 2. The server must connect as the owner of the tables; any other database user reads nothing.
 3. Set `DTB_AUTH_URL`, `DTB_STK_PUSH_URL`, `DTB_BUSINESS_SHORTCODE` and `DTB_ACCOUNT_NUMBER`; without them the server does not start. Ask DTB for the address that goes in `DTB_STATUS_URL`; without it, a payment whose answer never arrives has to be matched by hand.
-4. Set `WEBSITE_URL`, `SITE_URL` and `APP_URL`; links in messages and bib codes use them.
+4. Set `WEBSITE_URL` and `SITE_URL` to `https://airbornefraternity.org/ride-with-the-warriors`; links in messages and bib codes use them. Set `APP_URL` to this server's own address without `/api/v1` (the bank's payment answers go there). Set `CORS_ORIGINS` to `https://airbornefraternity.org,https://www.airbornefraternity.org`, without the folder: both addresses show the site. The `.com` name does not exist; do not use it.
 5. Run one copy of the server only: the timed jobs and the per-address limits live in it. `deploy.sh` starts it from `ecosystem.config.cjs`. Before the first deploy, look at `pm2 list`: when the server runs there under another name, delete that one, or two copies will want the same port.
 6. Set the event's date, rider limit and prices on the Events page, then look at its readiness list. Registration does not open without a date and a rider limit.
 7. Keep two super admins.
