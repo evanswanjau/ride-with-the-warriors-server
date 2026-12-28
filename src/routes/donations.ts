@@ -4,6 +4,7 @@ import { optionalUser, UserRequest } from '../middleware/userAuth.js';
 import { promptReply, sendItemPrompt } from '../services/prompt.js';
 import { ownerToken, checkOwnerToken } from '../utils/ownerToken.js';
 import { currentEvent } from '../services/events.js';
+import { reportFor } from '../services/paymentReports/open.js';
 import { donationIpLimiter, donationLimiter, promptIpLimiter, promptLimiter } from '../middleware/rateLimit.js';
 
 const MIN_DONATION = 10;
@@ -102,7 +103,8 @@ donationsRouter.get('/:id', optionalUser, async (req: UserRequest, res) => {
         }
         // Status only, no contact details.
         const { id, status, amount, failureReason } = donation;
-        return res.json({ donation: { id, status, amount, failureReason } });
+        const paymentReport = status === 'PAID' ? null : await reportFor({ purpose: 'DONATION', donationId: id });
+        return res.json({ donation: { id, status, amount, failureReason, paymentReport } });
     } catch (err) {
         console.error('[Donation] Fetch error:', err);
         return res.status(500).json({ error: { code: 'INTERNAL', message: 'Failed to fetch donation status' } });

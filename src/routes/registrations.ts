@@ -1,4 +1,4 @@
-import { shareFailure } from '../services/registrations/splitPayment.js';
+import { isSplit, shareFailure } from '../services/registrations/splitPayment.js';
 import { Router } from 'express';
 import { ZodError } from 'zod';
 
@@ -12,6 +12,7 @@ import { registrationPaymentsRouter } from './registrationPayments.js';
 import { requireUser, optionalUser, UserRequest } from '../middleware/userAuth.js';
 import { quoteIpLimiter, quoteLimiter } from '../middleware/rateLimit.js';
 import { currentEvent } from '../services/events.js';
+import { reportFor } from '../services/paymentReports/open.js';
 
 export const registrationsRouter = Router();
 registrationsRouter.use(registrationPaymentsRouter);
@@ -117,6 +118,7 @@ registrationsRouter.get('/:id', requireUser, async (req: UserRequest, res, next)
     const first = riders[0] ?? rec;
     // A team paying rider by rider: this page is for this rider's own share.
     const share = entry.splitStartedAt ? { amount: rec.amountKes ?? 0, ...await shareFailure(rec) } : null;
+    const paymentReport = rec.status !== 'UNPAID' ? null : await reportFor({ purpose: 'REGISTRATION', entryId: entry.id, registrationId: rec.id, riderShare: isSplit(entry) });
     const classifications = Array.isArray(entry.classifications) ? entry.classifications as { category?: string }[] : [];
     res.json({
       registration: {
@@ -138,6 +140,7 @@ registrationsRouter.get('/:id', requireUser, async (req: UserRequest, res, next)
         phoneNumber: rec.phoneNumber,
         classifications: classifications.map((c) => ({ category: c?.category })),
         payMode: entry.payMode,
+        paymentReport,
         pricing: { totalAmount: share?.amount ?? amountDue(entry) },
         payload: {
           riderDetails: entry.type === 'individual' ? { firstName: first.firstName, lastName: first.lastName } : undefined,

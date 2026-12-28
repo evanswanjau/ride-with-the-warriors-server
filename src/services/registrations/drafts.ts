@@ -16,6 +16,7 @@ import { prisma } from '../../storage/prisma.js';
 import { entryTypeError, entryTypeOf, findCircuit } from '../circuits.js';
 import { BIKES_SOLD_OUT, bikesLeft, type EventRow } from '../events.js';
 import { inFlightFor, IN_FLIGHT_MS } from '../payments.js';
+import { hasOpenReport } from '../paymentReports/open.js';
 import { entryCode, entryRiders } from './entries.js';
 import { priceDraft, writeDraftPrice, ageOnRideDay } from './draftPricing.js';
 import { checkDraft, draftWarnings, type Missing } from './draftCheck.js';
@@ -38,8 +39,8 @@ export function findDraft(accountId: string, eventYear: number) {
 }
 
 /**
- * Refuses changes to an entry that is paid, was just sent an M-Pesa prompt, or has money waiting
- * for an admin. An older prompt nobody answered does not hold it: should its answer still come,
+ * Refuses changes to an entry that is paid, was just sent an M-Pesa prompt, or has money (or a
+ * rider's report of money, services/paymentReports) waiting for an admin. An older prompt nobody answered does not hold it: should its answer still come,
  * the money is compared with the new price (services/paymentEffects.ts).
  */
 export async function assertEditable(tx: Tx, entry: Pick<RegistrationGroup, 'id' | 'status'>) {
@@ -52,7 +53,7 @@ export async function assertEditable(tx: Tx, entry: Pick<RegistrationGroup, 'id'
         orderBy: { createdAt: 'desc' },
         select: { status: true, createdAt: true },
     });
-    if (money.some(p => p.status !== 'PENDING')) throw new DraftError(409, 'PAYMENT_BEING_CHECKED', 'We are checking your payment, so the entry cannot be changed right now.');
+    if (money.some(p => p.status !== 'PENDING') || await hasOpenReport(tx, { registrationGroupId: entry.id })) throw new DraftError(409, 'PAYMENT_BEING_CHECKED', 'We are checking your payment, so the entry cannot be changed right now.');
     if (money.length) throw new DraftError(409, 'PAYMENT_IN_PROGRESS', 'An M-Pesa prompt for this entry was just sent. Complete it on your phone, or wait two minutes to change the entry.', { retryAfterSeconds: inFlightFor(money[0].createdAt) });
 }
 

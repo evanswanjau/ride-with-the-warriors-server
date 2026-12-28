@@ -133,7 +133,7 @@ code,pre{font-family:ui-monospace,Consolas,monospace;font-size:.88em}
 <div class="day" role="img" aria-label="A day in Kenyan time: 3:15 cleaning, 5:30 ride day message, 8:00 reminders, and small checks all day"><div class="bar"></div>
 <b style="left:13.5%">3:15</b><b style="left:23%">5:30</b><b style="left:33.3%">8:00</b><span style="left:0">Midnight</span><span style="right:0">Midnight</span></div>
 <div class="scroll"><table><tr><th>When (Kenyan time)</th><th>What</th></tr>
-<tr><td>Every minute</td><td>Sends waiting messages. Finishes any payment that stopped half way.</td></tr>
+<tr><td>Every minute</td><td>Sends waiting messages. Finishes any payment that stopped half way. Closes a rider's payment report when the item got paid another way.</td></tr>
 <tr><td>Every 5 minutes</td><td>Asks DTB about payments with no answer. Needs the status address from DTB.</td></tr>
 <tr><td>3:15</td><td>Deletes old login codes, sessions and sent messages.</td></tr>
 <tr><td>5:30</td><td>On the ride day only: good morning message, before the first start.</td></tr>
@@ -186,7 +186,7 @@ const STOPS=[
 ["Reminded","Hear from us","Riders are told 7 days before, the day before and on the morning of the ride. People who have not paid are reminded every 3 days.","If someone should not get one",["Only this year's people are reminded.","A team member is not asked to pay when the captain pays.","Reminders can be switched off for the event."]],
 ["Ride day","Check in","The desk scans the bib or types a name, phone, bib or team. Bib, T-shirt and bike are each given once.","If two desks help the same rider",["The second desk is told when it was given and by whom.","A whole team can be given its bibs at once."]]];
 const TROUBLE=[
-["M-Pesa never answers","The payment stays \"waiting\". It is not lost.",["The rider can try again after 90 seconds.","The server asks DTB every 5 minutes, once DTB gives us the address for it.","If the answer comes late, it still counts.","If it never comes, an admin types the M-Pesa code and the entry is paid."]],
+["M-Pesa never answers","The payment stays \"waiting\". It is not lost.",["The rider can try again after 90 seconds.","The server asks DTB every 5 minutes, once DTB gives us the address for it.","If the answer comes late, it still counts.","If it never comes, the rider taps \"I paid, but got no confirmation\" and sends the code. Nothing is paid yet, and nobody asks them to pay again.","An admin checks the code against the statement and approves it, or says why not. The rider gets that answer by SMS and email."]],
 ["Someone pays twice","Only the first payment counts.",["The second is listed as money to sort out.","An admin sends it back outside the system.","They mark it \"refunded\" with a note, and the totals go down."]],
 ["They pay for something cancelled","The money is saved, and the entry stays cancelled.",["It is listed as money to sort out.","An admin refunds it and writes a note."]],
 ["The amount is wrong","The amount we received is compared with the price.",["Too little: the entry is not paid, and an admin decides.","Too much: the entry is paid, and the rest is listed to give back."]],
@@ -246,6 +246,7 @@ const API=[
 ["Paying", "POST", "/api/v1/entries/:id/share-links", "rider", "Sends each team rider a link for their own share.", "{\"send\":true}"],
 ["Paying", "GET", "/api/v1/pay/:token", "link", "What the pay link is for, how much, and whether it is paid.", ""],
 ["Paying", "POST", "/api/v1/pay/:token/stk-push", "link", "Sends the M-Pesa request from the link. No login.", "{\"phoneNumber\":\"0712345678\"}"],
+["Paying", "POST", "/api/v1/payment-reports", "anyone", "\"I paid, but got no confirmation\". Name one item: entryId, registrationId, raffleTicketIds or bikeHireId with a login, donationId with its token, or payToken from a pay link. Pays nothing by itself; an admin decides. One open report per item.", "{\"entryId\":\"…\",\"mpesaCode\":\"TLS4ABC123\",\"amountKes\":2000,\"phone\":\"0712345678\",\"note\":\"From my wife's phone\"}"],
 ["Paying", "POST", "/api/dtb/stkpush", "system", "DTB tells us whether a payment went through.", ""],
 ["Raffle, donations and forms", "POST", "/api/v1/raffle", "rider", "Reserves raffle tickets.", "{\"idNumber\":\"12345678\",\"quantity\":2,\"referralCode\":\"JANE\"}"],
 ["Raffle, donations and forms", "DELETE", "/api/v1/raffle/unpaid", "rider", "Removes the buyer's own unpaid tickets.", ""],
@@ -286,6 +287,9 @@ const API=[
 ["Admin: money", "POST", "/api/v1/admin/payments/:id/problem", "admin", "Closes double, late or wrong money: refunded, or fine as it is. Needs Money.", "{\"action\":\"refunded\",\"note\":\"Sent back\",\"amountKes\":2000}"],
 ["Admin: money", "POST", "/api/v1/admin/payments/match", "admin", "\"I paid, here is my code\": pays the item by M-Pesa code. Needs Money.", "{\"registrationId\":\"…\",\"mpesaCode\":\"TLS4ABC123\",\"amountKes\":2000,\"note\":\"Seen on the statement\"}"],
 ["Admin: money", "POST", "/api/v1/admin/payments/record", "admin", "Records cash or a bank transfer. Needs Money.", "{\"registrationId\":\"…\",\"method\":\"CASH\",\"amountKes\":2000,\"note\":\"Paid at the office\"}"],
+["Admin: money", "GET", "/api/v1/admin/payments/reports", "viewer", "What riders sent with \"I paid, but got no confirmation\" and nobody decided on yet. codeOnPayment: the code is already used. Needs Money.", ""],
+["Admin: money", "POST", "/api/v1/admin/payments/reports/:id/approve", "admin", "Pays the item by M-Pesa code, as /match does. Send the code or amount only to correct it. The second admin gets 409 ALREADY_DECIDED. Needs Money.", "{\"mpesaCode\":\"TLS4ABC123\",\"amountKes\":2000}"],
+["Admin: money", "POST", "/api/v1/admin/payments/reports/:id/reject", "admin", "Turns a report down and sends the rider the reason. Needs Money.", "{\"reason\":\"The code is not on our statement\"}"],
 ["Admin: money", "GET", "/api/v1/admin/payments/unmatched", "viewer", "Money for something we do not know. Needs Money.", ""],
 ["Admin: money", "POST", "/api/v1/admin/payments/unmatched/:id/close", "admin", "Closes one of those. Needs Money.", "{\"note\":\"Was a test\"}"],
 ["Admin: money", "POST", "/api/v1/admin/payments/reconcile", "admin", "Asks DTB about waiting payments now. Needs Money.", ""],

@@ -38,6 +38,7 @@ export function callback(ref: string, outcome: 'success' | 'fail') {
 /** Removes everything the entry flow tests write. */
 export async function cleanEntries() {
     await prisma.notification.deleteMany({});
+    await prisma.paymentReport.deleteMany({});
     await prisma.payment.deleteMany({});
     await prisma.bikeHire.deleteMany({});
     await prisma.registration.deleteMany({});

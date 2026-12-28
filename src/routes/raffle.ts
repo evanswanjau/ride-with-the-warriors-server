@@ -4,29 +4,13 @@ import { prisma } from '../storage/prisma.js';
 import { promptReply, sendItemPrompt } from '../services/prompt.js';
 import { raffleIpLimiter, raffleLimiter } from '../middleware/rateLimit.js';
 import { requireUser, UserRequest } from '../middleware/userAuth.js';
-import { removeUnpaidTickets } from '../services/raffleBuyers.js';
-import { currentEvent, eventForYear, raffleOpen } from '../services/events.js';
+import { removeUnpaidTickets, ticketsTotal } from '../services/raffleBuyers.js';
+import { reportFor } from '../services/paymentReports/open.js';
+import { currentEvent, raffleOpen } from '../services/events.js';
 
 const MAX_TICKETS_PER_PURCHASE = 20;
 
 export const raffleRouter = Router();
-
-/** What the listed tickets cost: each at its own event's raffle price. */
-async function ticketsTotal(ticketIds: string[]): Promise<number> {
-  const tickets = await prisma.raffleTicket.findMany({ where: { id: { in: ticketIds } }, select: { eventYear: true, priceKes: true } });
-  const prices = new Map<number, number>();
-  let total = 0;
-  for (const t of tickets) {
-    // The price the buyer was shown; only tickets from before 2027 have none stored.
-    if (t.priceKes !== null) {
-      total += t.priceKes;
-      continue;
-    }
-    if (!prices.has(t.eventYear)) prices.set(t.eventYear, (await eventForYear(t.eventYear)).rafflePrice);
-    total += prices.get(t.eventYear)!;
-  }
-  return total;
-}
 
 // Ticket numbers (AA001…) are assigned only once a ticket is paid —
 // see services/numbering.ts. Unpaid tickets only have a UUID id.
@@ -160,7 +144,8 @@ raffleRouter.get('/:id', requireUser, async (req: UserRequest, res) => {
     if (!ticket) {
       return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Raffle ticket not found' } });
     }
-    return res.json({ ticket });
+    const paymentReport = ticket.status === 'UNPAID' ? await reportFor({ purpose: 'RAFFLE', raffleTicketIds: [ticket.id] }) : null;
+    return res.json({ ticket: { ...ticket, paymentReport } });
   } catch (err) {
     console.error('[Raffle] Fetch error:', err);
     return res.status(500).json({ error: { code: 'INTERNAL', message: 'Failed to fetch raffle ticket' } });

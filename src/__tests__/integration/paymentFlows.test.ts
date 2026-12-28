@@ -505,7 +505,7 @@ describe.skipIf(!hasDb)('Payment flows (STK push → callback)', () => {
             expect((await request.get(`/api/v1/donations/${donationId}?token=${ownerToken('donation', donationId)}`)).body.donation.status).toBe('FAILED');
             const second = await request.post('/api/v1/donations/pay/stk-push').send({ donationId, donationToken: ownerToken('donation', donationId), phoneNumber: PHONE });
             expect(second.status).toBe(200);
-            expect((await request.get(`/api/v1/donations/${donationId}?token=${ownerToken('donation', donationId)}`)).body.donation).toEqual({ id: donationId, status: 'PENDING', amount: 500, failureReason: null });
+            expect((await request.get(`/api/v1/donations/${donationId}?token=${ownerToken('donation', donationId)}`)).body.donation).toEqual({ id: donationId, status: 'PENDING', amount: 500, failureReason: null, paymentReport: null });
         });
 
         it('settles a raffle prompt sent before the ledger existed (no Payment row)', async () => {

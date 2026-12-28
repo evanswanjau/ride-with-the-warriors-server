@@ -30,6 +30,7 @@ import { sendRightAway } from './outbox.js';
 import { eventOver, holdBikes, raffleOpen } from './events.js';
 import { LOCKED_TX } from './numbering.js';
 import { amountDue } from './registrations/amounts.js';
+import { closePaidReports, hasOpenReport, reportsOf } from './paymentReports/open.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -67,13 +68,13 @@ export const inFlightFor = (sentAt: Date, now = new Date()) => Math.max(1, Math.
 /** Why no prompt may be sent for an item now. */
 export type NoPrompt =
     | 'busy' // another prompt for it was sent less than IN_FLIGHT_MS ago
-    | 'checking' // money came in and waits for an admin: it must not be asked for again
+    | 'checking' // money came in, or the rider reported it, and waits for an admin: it must not be asked for again
     | 'paid' | 'gone' | 'changed' | 'over' | 'closed' | 'no-bikes';
 
 type Locked = { eventYear: number | null; status: string; amount: number | null };
 
 /** Locks the item until the transaction ends, so two taps are handled one after the other. */
-async function lockItem(tx: Tx, target: PaymentTarget): Promise<Locked[]> {
+export async function lockItem(tx: Tx, target: PaymentTarget): Promise<Locked[]> {
     switch (target.purpose) {
         case 'REGISTRATION': {
             await tx.$queryRaw`SELECT "id" FROM "RegistrationGroup" WHERE "id" = ${target.entryId} FOR UPDATE`;
@@ -90,6 +91,11 @@ async function lockItem(tx: Tx, target: PaymentTarget): Promise<Locked[]> {
         case 'BIKE_HIRE':
             return tx.$queryRaw<Locked[]>`SELECT "eventYear", CASE WHEN "status" = 'PENDING' THEN 'UNPAID' ELSE "status" END AS "status", NULL::int AS "amount" FROM "BikeHire" WHERE "id" = ${target.bikeHireId} FOR UPDATE`;
     }
+}
+
+/** Its money is in and has no problem, though the item itself may still be on its way to PAID. */
+export async function itemPaid(tx: Tx, target: PaymentTarget): Promise<boolean> {
+    return await tx.payment.count({ where: { ...attemptsWhere(target), status: 'PAID', problem: null } }) > 0;
 }
 
 /** The unpaid hire bikes this payment would pay for. */
@@ -151,6 +157,9 @@ export async function beginAttempt(target: PaymentTarget, ref: string, amount: n
         if (taken.some(p => p.status === 'PAID' && !p.problem)) return 'paid';
         if (taken.some(p => p.status !== 'PENDING')) return 'checking';
         if (taken.length) return 'busy';
+
+        // The rider says it is paid (services/paymentReports): not asked again until an admin has looked.
+        if (!byHand && await hasOpenReport(tx, reportsOf(target))) return 'checking';
 
         if (byHand?.receipt && await codeUsed(tx, byHand.receipt)) return 'code-used';
 
@@ -393,7 +402,11 @@ export async function settlePayment(o: PaymentOutcome): Promise<SettleResult> {
     }
 
     // Confirmations go out now, not on the next outbox run (which may be a day away on Vercel).
-    if (o.success) await sendRightAway(() => applySuccess(payment, purpose, receipt));
+    if (o.success) {
+        await sendRightAway(() => applySuccess(payment, purpose, receipt));
+        // The minute job closes them too, so a problem here must not fail the callback.
+        await closePaidReports().catch(err => console.error('[Payments] could not close payment reports:', err));
+    }
     else if (purpose && await isNewestAttempt(payment, purpose)) await applyFailure(payment, purpose, o.reason ?? 'Payment was not completed.');
     return 'settled';
 }

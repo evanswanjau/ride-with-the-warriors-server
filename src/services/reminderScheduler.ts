@@ -80,14 +80,17 @@ async function remindToPay(event: EventRow, mail: MailEvent, today: number, now:
             registrations: { where: { status: 'UNPAID' }, orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }], select: { id: true, firstName: true, lastName: true, phoneNumber: true, email: true, amountKes: true } },
         },
     });
+    // A rider's word that it is paid, waiting for an admin (services/paymentReports).
+    const reported = await prisma.paymentReport.findMany({ where: { eventYear: event.year, status: 'OPEN', purpose: 'REGISTRATION' }, select: { registrationGroupId: true, registrationId: true, riderShare: true } });
     for (const { account, payments: shares, registrations: riders, ...entry } of entries) {
+        if (reported.some(r => !r.riderShare && r.registrationGroupId === entry.id)) continue;
         const n = reminderNumber(today - dayOf(entry.splitStartedAt ?? entry.createdAt));
         if (!n) continue;
         const { circuitId } = entry;
         if (entry.splitStartedAt) {
             for (const r of riders) {
                 // Their own share is being paid or checked; the rest of the team still hears.
-                if (!r.amountKes || shares.some(p => p.registrationId === r.id)) continue;
+                if (!r.amountKes || shares.some(p => p.registrationId === r.id) || reported.some(x => x.riderShare && x.registrationId === r.id)) continue;
                 await askToPay({
                     payer: { ...r, phone: r.phoneNumber }, amount: r.amountKes, circuitId, what: `your share${entry.teamName ? ` of team ${entry.teamName}` : ''}`,
                     key: `payment-reminder:${r.id}:${n}`, link: () => makeShareLink(r.id),
@@ -108,8 +111,11 @@ async function remindRaffleBuyers(event: EventRow, mail: MailEvent, today: numbe
     if (!raffleOpen(event, now)) return;
     const expiresAt = new Date(now.getTime() + DAY_MS);
     const unpaid = await prisma.raffleTicket.findMany({ where: { eventYear: event.year, status: 'UNPAID', voidedAt: null }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+    const reports = await prisma.paymentReport.findMany({ where: { eventYear: event.year, status: 'OPEN', purpose: 'RAFFLE' }, select: { raffleTicketIds: true } });
+    const reported = new Set(reports.flatMap(r => r.raffleTicketIds));
     const buyers = new Map<string, typeof unpaid>();
     for (const t of unpaid) {
+        if (reported.has(t.id)) continue;
         const who = t.accountId ?? normalizeEmail(t.email) ?? normalizePhone(t.phoneNumber);
         if (who) buyers.set(who, [...(buyers.get(who) ?? []), t]);
     }

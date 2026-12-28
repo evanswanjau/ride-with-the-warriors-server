@@ -8,6 +8,7 @@
 import type { RegistrationGroup } from '../../generated/client/index.js';
 import { prisma } from '../../storage/prisma.js';
 import { eventForYear } from '../events.js';
+import { reportFor } from '../paymentReports/open.js';
 import { amountDue } from './entries.js';
 import { DraftError } from './drafts.js';
 import { hashToken, newToken, messagesTo, payLink, queueLinkMessage, sendableLinks } from './entryMessages.js';
@@ -61,7 +62,7 @@ export async function sendPayLink(accountId: string, entryId: string, opts: { ph
     return { link, sentTo };
 }
 
-async function byToken(token: string): Promise<RegistrationGroup | null> {
+export async function entryByToken(token: string): Promise<RegistrationGroup | null> {
     return prisma.registrationGroup.findUnique({ where: { payLinkHash: hashToken(token) } });
 }
 
@@ -70,7 +71,7 @@ async function byToken(token: string): Promise<RegistrationGroup | null> {
  * A team rider's own link (splitPayment.ts) shows their share only, with `share: true`.
  */
 export async function payPage(token: string) {
-    const entry = await byToken(token);
+    const entry = await entryByToken(token);
     if (!entry) return sharePage(token);
     const riders = await prisma.registration.findMany({
         where: { registrationGroupId: entry.id },
@@ -91,13 +92,14 @@ export async function payPage(token: string) {
         share: false,
         paymentFailed: entry.paymentFailed,
         paymentFailureReason: entry.paymentFailureReason,
+        paymentReport: entry.status === 'UNPAID' ? await reportFor({ purpose: 'REGISTRATION', entryId: entry.id, registrationId: '' }) : null,
         riders: riders.map(r => ({ firstName: r.firstName, category: r.category, bibNumber: r.bibNumber })),
     };
 }
 
 /** The M-Pesa prompt from the pay link. Null when the link is unknown or was replaced. */
 export async function payByLink(token: string, phoneNumber: string): Promise<PaymentReply | null> {
-    const entry = await byToken(token);
+    const entry = await entryByToken(token);
     if (!entry) return payShareByLink(token, phoneNumber);
     const first = await prisma.registration.findFirst({
         where: { registrationGroupId: entry.id },

@@ -17,6 +17,7 @@ import { amountDue, entryCodeOf, getRider, OLD_RIDER_COLUMNS, PAID_STATUSES } fr
 import { parseDob } from '../services/riderProfiles.js';
 import { DraftError, withDraftById } from '../services/registrations/drafts.js';
 import { addBike } from '../services/registrations/entryBikes.js';
+import { reportFor, reportsFor } from '../services/paymentReports/open.js';
 
 
 export const meRouter = Router();
@@ -29,7 +30,9 @@ type GroupedReg = Reg & Prisma.RegistrationGetPayload<{ select: { registrationGr
 const bikeInPrice = (pricing: unknown): number =>
     ((pricing as Partial<PricingResult> | null | undefined)?.lineItems ?? []).filter(l => l.label === 'Bike Hire').reduce((sum, l) => sum + Math.round(Number(l.amount) || 0), 0);
 
-function riderView(r: Reg) {
+type Reports = Awaited<ReturnType<typeof reportsFor>>;
+
+function riderView(r: Reg, reports?: Reports) {
     return {
         id: r.id,
         firstName: r.firstName,
@@ -51,10 +54,12 @@ function riderView(r: Reg) {
         unit: r.unit,
         email: r.email,
         phoneNumber: r.phoneNumber,
-        bikeHire: r.bikeHire && r.bikeHire.status !== 'CANCELLED' ? { id: r.bikeHire.id, status: r.bikeHire.status, amount: r.bikeHire.amount } : null,
+        bikeHire: r.bikeHire && r.bikeHire.status !== 'CANCELLED' ? { id: r.bikeHire.id, status: r.bikeHire.status, amount: r.bikeHire.amount, paymentReport: r.bikeHire.status === 'PENDING' ? reports?.(x => x.bikeHireId === r.bikeHire!.id) ?? null : null } : null,
         // A team paying rider by rider: this rider's share and when their pay link went out.
         amountKes: r.amountKes,
         payLinkSentAt: r.payLinkSentAt,
+        // The rider said this share is paid (services/paymentReports).
+        paymentReport: r.status === 'UNPAID' ? reports?.(x => x.riderShare && x.registrationId === r.id) ?? null : null,
     };
 }
 
@@ -78,6 +83,14 @@ meRouter.get('/history', async (req: UserRequest, res, next) => {
             prisma.raffleTicket.findMany({ where: { accountId, eventYear: year }, orderBy: { createdAt: 'asc' } }),
             prisma.donation.findMany({ where: { accountId, eventYear: year }, orderBy: { createdAt: 'asc' } }),
         ]);
+
+        const mine = [...owned, ...participating];
+        const reports = await reportsFor({ OR: [
+            { registrationGroupId: { in: mine.flatMap(r => r.registrationGroupId ?? []) } },
+            { bikeHireId: { in: mine.flatMap(r => r.bikeHire?.id ?? []) } },
+            { raffleTicketIds: { hasSome: tickets.map(t => t.id) } },
+            { donationId: { in: donations.map(d => d.id) } },
+        ] });
 
         // Group the rows I own by entry (RegistrationGroup; family / team / individual).
         const groups = new Map<string, GroupedReg[]>();
@@ -109,7 +122,9 @@ meRouter.get('/history', async (req: UserRequest, res, next) => {
                     totalAmount: group ? amountDue(group) : rows.reduce((sum, r) => sum + (r.amountKes ?? 0), 0),
                     bikeAmount: bikeInPrice(group?.pricing),
                     createdAt: primary.createdAt,
-                    riders: rows.map(riderView),
+                    // The rider said the whole entry is paid (services/paymentReports).
+                    paymentReport: group?.status === 'UNPAID' ? reports(x => !x.riderShare && x.purpose === 'REGISTRATION' && x.registrationGroupId === group.id) : null,
+                    riders: rows.map(r => riderView(r, reports)),
                 };
             }),
             // Team members / riders registered by someone else: only their own entry.
@@ -128,7 +143,8 @@ meRouter.get('/history', async (req: UserRequest, res, next) => {
                 paymentRegistrationId: null,
                 totalAmount: null,
                 createdAt: r.createdAt,
-                riders: [riderView(r)],
+                paymentReport: null,
+                riders: [riderView(r, reports)],
             })),
         ];
 
@@ -136,8 +152,8 @@ meRouter.get('/history', async (req: UserRequest, res, next) => {
             year,
             years: years.length ? years : [year],
             registrations,
-            raffleTickets: tickets.map(t => ({ id: t.id, ticketNumber: t.ticketNumber, status: t.status, paymentFailed: t.paymentFailed, createdAt: t.createdAt })),
-            donations: donations.map(d => ({ id: d.id, amount: d.amount, status: d.status, createdAt: d.createdAt })),
+            raffleTickets: tickets.map(t => ({ id: t.id, ticketNumber: t.ticketNumber, status: t.status, paymentFailed: t.paymentFailed, createdAt: t.createdAt, paymentReport: t.status === 'UNPAID' ? reports(x => x.raffleTicketIds.includes(t.id)) : null })),
+            donations: donations.map(d => ({ id: d.id, amount: d.amount, status: d.status, createdAt: d.createdAt, paymentReport: d.status === 'PAID' ? null : reports(x => x.donationId === d.id) })),
         });
     } catch (err) {
         next(err);
@@ -218,7 +234,8 @@ meRouter.get('/bike-hire/:id', async (req: UserRequest, res, next) => {
         if (!bikeHire || bikeHire.registration.accountId !== req.account!.id) {
             return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Bike hire not found' } });
         }
-        res.json({ bikeHire: { id: bikeHire.id, status: bikeHire.status, amount: bikeHire.amount } });
+        const paymentReport = bikeHire.status === 'PENDING' ? await reportFor({ purpose: 'BIKE_HIRE', bikeHireId: bikeHire.id, registrationId: bikeHire.registrationId }) : null;
+        res.json({ bikeHire: { id: bikeHire.id, status: bikeHire.status, amount: bikeHire.amount, paymentReport } });
     } catch (err) {
         next(err);
     }
