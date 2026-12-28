@@ -20,6 +20,7 @@ import { sendOtpEmail } from './emailService.js';
 import type { Identifier } from '../utils/identity.js';
 import { secondsUntil, waitText } from '../utils/retryAfter.js';
 import { rateLimitsOff } from '../middleware/rateLimit.js';
+import { SUPPORT_PHONE } from '../utils/support.js';
 
 export type OtpPurpose = 'LOGIN' | 'SIGNUP' | 'ADD_CONTACT' | 'CHANGE_CONTACT';
 
@@ -118,8 +119,8 @@ export async function issueOtp(id: Identifier, purpose: OtpPurpose, context?: Re
 
     if (!sent && !devEchoEnabled()) {
         throw new OtpError('SEND_FAILED', id.kind === 'phone'
-            ? `We could not text your code right now. ${login ? 'Please log in with your email address instead' : 'Please try again later'}, or call 0703 752 118.`
-            : 'We could not email your code right now. Please try again in a few minutes, or call 0703 752 118.');
+            ? `We could not text your code right now. ${login ? 'Please log in with your email address instead' : 'Please try again later'}, or call ${SUPPORT_PHONE}.`
+            : `We could not email your code right now. Please try again in a few minutes, or call ${SUPPORT_PHONE}.`);
     }
     return devEchoEnabled() ? { devCode: code } : {};
 }

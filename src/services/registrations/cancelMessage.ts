@@ -1,11 +1,10 @@
 /** The short SMS and email a cancelled rider gets. One message per phone and per email. */
 import { prisma } from '../../storage/prisma.js';
 import { normalizeEmail, normalizePhone } from '../../utils/identity.js';
+import { SUPPORT_PHONE } from '../../utils/support.js';
 import { EMAIL_FROM, SUPPORT_EMAIL, escapeHtml, getEmailTemplate, mailEvent, renderText } from '../emailLayout.js';
 import { enqueue, serializeMail } from '../outbox.js';
 import { smsService } from '../smsService.js';
-
-const SUPPORT_PHONE = '0703 752 118';
 
 /** "Ann", "Ann and Ben", "Ann, Ben and Cy". */
 const listed = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);

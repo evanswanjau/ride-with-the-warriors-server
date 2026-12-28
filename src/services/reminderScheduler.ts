@@ -47,10 +47,10 @@ const RIDE_REMINDERS: RideReminder[] = [
 ];
 
 type Payer = { id: string; firstName: string; lastName: string; phone: string | null; email: string | null };
-type Due = { payer: Payer; amount: number; circuitId: string; what: string; key: string; link: () => Promise<string> };
+type Due = { payer: Payer; amount: number; circuitId: string; teamName?: string | null; what: string; key: string; link: () => Promise<string> };
 
 /** One SMS and one email asking for one payment. Not sent more than a day late: by then it may be paid. The link is only renewed when something is sent. */
-async function askToPay({ payer, amount, circuitId, what, key, link }: Due, mail: MailEvent, expiresAt: Date) {
+async function askToPay({ payer, amount, circuitId, teamName, what, key, link }: Due, mail: MailEvent, expiresAt: Date) {
     if (!payer.phone && !payer.email) return;
     if ((await queuedKeys([`sms:${key}`, `email:${key}`])).size) return;
     const payUrl = await link();
@@ -59,7 +59,7 @@ async function askToPay({ payer, amount, circuitId, what, key, link }: Due, mail
     }
     if (payer.email) {
         await sendEmail(payer.id, 'payment_reminder_periodic', {
-            id: payer.id, firstName: payer.firstName, lastName: payer.lastName, email: payer.email, circuitId, totalAmount: amount, status: 'UNPAID',
+            id: payer.id, firstName: payer.firstName, lastName: payer.lastName, email: payer.email, circuitId, teamName: teamName || undefined, totalAmount: amount, status: 'UNPAID',
         }, { event: mail, payUrl, dedupeKey: `email:${key}`, expiresAt });
     }
 }
@@ -92,7 +92,7 @@ async function remindToPay(event: EventRow, mail: MailEvent, today: number, now:
                 // Their own share is being paid or checked; the rest of the team still hears.
                 if (!r.amountKes || shares.some(p => p.registrationId === r.id) || reported.some(x => x.riderShare && x.registrationId === r.id)) continue;
                 await askToPay({
-                    payer: { ...r, phone: r.phoneNumber }, amount: r.amountKes, circuitId, what: `your share${entry.teamName ? ` of team ${entry.teamName}` : ''}`,
+                    payer: { ...r, phone: r.phoneNumber }, amount: r.amountKes, circuitId, teamName: entry.teamName, what: `your share${entry.teamName ? ` of team ${entry.teamName}` : ''}`,
                     key: `payment-reminder:${r.id}:${n}`, link: () => makeShareLink(r.id),
                 }, mail, expiresAt);
             }
@@ -103,7 +103,7 @@ async function remindToPay(event: EventRow, mail: MailEvent, today: number, now:
         if (isSplit(entry) || !amount || (await missingForPayment(entry, event)).length) continue;
         const first = riders[0];
         const payer = account?.phone || account?.email ? { ...account, id: first.id } : { ...first, phone: first.phoneNumber };
-        await askToPay({ payer, amount, circuitId, what: 'your entry', key: `payment-reminder:${entry.id}:${n}`, link: () => makePayLink(entry.id) }, mail, expiresAt);
+        await askToPay({ payer, amount, circuitId, teamName: entry.teamName, what: 'your entry', key: `payment-reminder:${entry.id}:${n}`, link: () => makePayLink(entry.id) }, mail, expiresAt);
     }
 }
 
@@ -147,8 +147,7 @@ async function remindRiders(event: EventRow, mail: MailEvent, daysLeft: number) 
     const riders = await prisma.registration.findMany({
         where: { eventYear: event.year, status: { in: [...PAID_RIDER_STATUSES] } },
         select: {
-            id: true, bibNumber: true, firstName: true, lastName: true, email: true, phoneNumber: true, category: true, amountKes: true, status: true, gender: true, dob: true,
-            idNumber: true, tshirtSize: true, emergencyContactName: true, emergencyPhone: true, circuitId: true,
+            id: true, bibNumber: true, firstName: true, lastName: true, email: true, phoneNumber: true, amountKes: true, status: true, circuitId: true,
             registrationGroup: { select: { circuitId: true, teamName: true, account: { select: { phone: true, email: true } } } },
         },
     });
@@ -166,7 +165,7 @@ async function remindRiders(event: EventRow, mail: MailEvent, daysLeft: number) 
             await smsService.sendSMS([phone], `Hi ${r.firstName}, ${mail.name} ${when}! ${r.bibNumber ? `Your bib is ${r.bibNumber}.` : `Bib: ${bibText().toLowerCase()}.`}${start} ${close}`, { template: `sms:${type}`, dedupeKey: keyOf('sms', r.id), expiresAt });
         }
         if (email && !done.has(keyOf('email', r.id))) {
-            await sendEmail(r.id, type, { ...r, email, circuitId, totalAmount: r.amountKes ?? 0, category: r.category || undefined, teamName: entry?.teamName || undefined }, { event: mail, dedupeKey: keyOf('email', r.id), expiresAt });
+            await sendEmail(r.id, type, { ...r, email, circuitId, totalAmount: r.amountKes ?? 0, teamName: entry?.teamName || undefined }, { event: mail, dedupeKey: keyOf('email', r.id), expiresAt });
         }
     });
 }

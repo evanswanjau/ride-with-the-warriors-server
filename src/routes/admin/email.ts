@@ -8,6 +8,7 @@ import { verifyEmailConnection, sendEmail } from '../../services/emailService.js
 import { getTemplatePreview } from '../../services/emailTemplates.js';
 import { mailEvent, type EmailType } from '../../services/emailLayout.js';
 import { runReminders } from '../../services/reminderScheduler.js';
+import { CONFIRMED_ENTRY, confirmationOf } from '../../services/registrations/settlement.js';
 import { PAID_STATUSES } from '../../services/registrations/entries.js';
 import { smsService } from '../../services/smsService.js';
 import { GROUPS, MODES, planMessage, sendPlan, type BulkRequest, type Group, type Mode } from '../../services/bulkMessages.js';
@@ -122,6 +123,7 @@ emailRouter.post('/resend/:registrationId', async (req: AuthenticatedRequest, re
 
         const registration = await prisma.registration.findUnique({
             where: { id: registrationId },
+            include: { registrationGroup: { select: { ...CONFIRMED_ENTRY, registrations: { orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }] } } } },
         });
 
         if (!registration) {
@@ -141,25 +143,13 @@ emailRouter.post('/resend/:registrationId', async (req: AuthenticatedRequest, re
             where: { registrationId: registrationId, type: 'confirmation' },
         });
 
-        const sent = await sendEmail(registrationId, 'confirmation', {
-            id: registration.id,
-            eventYear: registration.eventYear,
-            bibNumber: registration.bibNumber,
-            firstName: registration.firstName,
-            lastName: registration.lastName,
-            email: registration.email,
-            circuitId: registration.circuitId,
-            totalAmount: registration.totalAmount,
-            status: registration.status,
-            category: registration.category || undefined,
-            gender: registration.gender,
-            dob: registration.dob,
-            idNumber: registration.idNumber,
-            tshirtSize: registration.tshirtSize,
-            emergencyContactName: registration.emergencyContactName,
-            emergencyPhone: registration.emergencyPhone,
-            teamName: registration.teamName || undefined,
-        }, { force: true });
+        const { registrationGroup: entry, ...rider } = registration;
+        const sent = await sendEmail(registrationId, 'confirmation', entry
+            ? confirmationOf(rider, entry, entry.registrations)
+            : {
+                id: rider.id, eventYear: rider.eventYear, bibNumber: rider.bibNumber, firstName: rider.firstName, lastName: rider.lastName, email: registration.email,
+                circuitId: rider.circuitId, totalAmount: rider.totalAmount, status: rider.status, tshirtSize: rider.tshirtSize, teamName: rider.teamName || undefined,
+            }, { force: true });
 
         res.json({
             ok: sent,

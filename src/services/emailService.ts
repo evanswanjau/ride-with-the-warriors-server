@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import { SUPPORT_PHONE } from '../utils/support.js';
 import { together } from '../utils/together.js';
 import type Mail from 'nodemailer/lib/mailer/index.js';
 import type { Prisma } from '../generated/client/index.js';
@@ -6,7 +7,7 @@ import { messagingDisabled, logSuppressed, applyEmailAllowlist } from '../utils/
 import { prisma } from '../storage/prisma.js';
 import { generateRaffleTicketPdf } from './pdfService.js';
 import { enqueue, sendNow, registerDeliverer, setOutboxHooks, serializeMail, deserializeMail, type EmailPayload, type MailInput } from './outbox.js';
-import { EMAIL_FROM, SUPPORT_EMAIL, WEBSITE_URL, EmailType, RegistrationData, RaffleTicketData, EnquiryData, renderHeading, renderText, renderNote, renderIdBlock, getEmailTemplate, escapeHtml, formatBulkEmailBody, oneLine, mailEvent, type MailEvent } from './emailLayout.js';
+import { EMAIL_FROM, SUPPORT_EMAIL, WEBSITE_URL, EmailType, RegistrationData, RaffleTicketData, EnquiryData, renderHeading, renderText, renderNote, contactUs, renderIdBlock, getEmailTemplate, escapeHtml, formatBulkEmailBody, oneLine, mailEvent, type MailEvent } from './emailLayout.js';
 import { getConfirmationEmail, getPaymentReminderEmail, getEventReminderEmail, getRaffleConfirmationEmail, RafflePaymentReminderData, getRafflePaymentReminderEmail, getEnquiryAdminEmail, getEnquiryAckEmail } from './emailTemplates.js';
 
 
@@ -83,10 +84,11 @@ async function queueMail(mail: MailInput, opts: QueueOpts): Promise<boolean> {
 }
 
 registerDeliverer('EMAIL', async ({ payload, template }) => {
-  const mail = template === RAFFLE_CONFIRMATION
+  const mail: Mail.Options = template === RAFFLE_CONFIRMATION
     ? await renderRaffleConfirmation(payload as RaffleTicketData)
     : deserializeMail(payload as EmailPayload);
-  await transporter.sendMail(mail);
+  // The sender address takes no mail, so replies go to support unless the email says otherwise.
+  await transporter.sendMail({ ...mail, replyTo: mail.replyTo ?? SUPPORT_EMAIL });
 });
 
 // The admin email history (EmailLog) is written once the worker has sent (or given up).
@@ -353,12 +355,12 @@ export async function sendContactChangedEmail(to: string, kind: 'email' | 'phone
     ${renderHeading(`Your ${what} was changed`)}
     ${renderText(`The ${what} on your Ride With The Warriors account was changed to ${escapeHtml(newContact)}.
       ${kind === 'email' ? 'You will no longer be able to log in with this email address.' : ''}`)}
-    ${renderNote("If you didn't make this change, contact us straight away by replying to this email.")}`;
+    ${renderNote(`If you didn't make this change, tell us straight away. ${contactUs()}`)}`;
   try {
     return await queueMail({
       to,
       subject: `Your Ride With The Warriors ${what} was changed`,
-      text: `The ${what} on your Ride With The Warriors account was changed to ${newContact}. If you didn't make this change, contact us straight away.`,
+      text: `The ${what} on your Ride With The Warriors account was changed to ${newContact}. If you didn't make this change, call ${SUPPORT_PHONE} or email ${SUPPORT_EMAIL} straight away.`,
       html: getEmailTemplate(content, `Your ${what} was changed`, `Your ${what} was changed`),
     }, { template: 'email:contact-changed' });
   } catch (error) {

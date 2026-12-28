@@ -3,10 +3,10 @@
  * (services/emailService.ts sends them). The event's name, day, place and start times always come
  * from the Events page (mailEvent); an email about no event, such as a login code, names none.
  */
-import { calculateAge } from './pricing.js';
 import { circuitsForYear, displayTime } from './circuits.js';
 import { currentEvent, eventForYear } from './events.js';
 import { websiteUrl } from '../utils/siteUrl.js';
+import { SUPPORT_PHONE } from '../utils/support.js';
 
 // --- CONFIGURATION & CONSTANTS ---
 
@@ -54,14 +54,10 @@ export interface RegistrationData {
   circuitId: string;
   totalAmount: number;
   status: string;
-  category?: string;
   teamName?: string;
-  gender?: string | null;
-  dob?: string | null;
-  idNumber?: string | null;
   tshirtSize?: string | null;
-  emergencyContactName?: string | null;
-  emergencyPhone?: string | null;
+  /** Whole KES this person paid; left out when it was free or someone else paid. */
+  amountPaid?: number;
   /** A family entry: everyone on it, with their bibs. */
   family?: { name: string; bibNumber: string | null }[];
 }
@@ -96,20 +92,39 @@ export interface MailEvent {
   location: string | null;
   /** Start time per circuit, "07:00". */
   starts: Record<string, string>;
+  /** Name per circuit, "Blitz Circuit, 120 km" (never broken before "km"). */
+  routes: Record<string, string>;
 }
+
+/** Circuit titles are stored in capitals: "BLITZ CIRCUIT" reads "Blitz Circuit". */
+const readable = (title: string) => (title === title.toUpperCase() ? title.toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase()) : title);
 
 /** The event of a year, or the current one. */
 export async function mailEvent(year?: number): Promise<MailEvent> {
   const event = year === undefined ? await currentEvent() : await eventForYear(year);
   const circuits = await circuitsForYear(event.year);
-  return { year: event.year, name: event.name, date: event.date, location: event.location, starts: Object.fromEntries(circuits.map(c => [c.slug, c.startTime])) };
+  return {
+    year: event.year, name: event.name, date: event.date, location: event.location,
+    starts: Object.fromEntries(circuits.map(c => [c.slug, c.startTime])),
+    routes: Object.fromEntries(circuits.map(c => [c.slug, `${readable(c.title)}, ${c.distanceKm}\u00a0km`])),
+  };
 }
 
 /** The rider's whole bib ("7001-3"), or that it is still to come. */
 export const bibText = (bib?: string | null): string => bib || 'Coming soon';
 
-/** "Sunday, July 4, 2027". The ride day is a date at midnight UTC. */
-const longDate = (date: Date) => date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+/** "Sunday 4 July 2027", as on the website. The ride day is a date at midnight UTC. */
+const longDate = (date: Date) => date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).replace(',', '');
+
+/** The route's name; its short name when the event has no such circuit. HTML-safe. */
+export const routeName = (event: MailEvent, circuitId: string): string => escapeHtml(event.routes[circuitId] ?? circuitId.toUpperCase());
+
+/** The website's own map link (Contact page) for the usual venue, else a search for the place. Null without a place. */
+export function mapUrl(location: string | null): string | null {
+  if (!location?.trim()) return null;
+  if (/ulinzi sports complex/i.test(location)) return 'https://maps.app.goo.gl/FqXgWrtojwBmY5GJA';
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(location.trim())}`;
+}
 
 /** Riders are called half an hour before their circuit starts. Null when the circuit has no time. */
 export function startTimes(event: MailEvent, circuitId: string): { callToRiders: string; flagOff: string } | null {
@@ -158,7 +173,10 @@ export function renderLink(url: string, text: string): string {
   return `<a href="${url}" style="font-weight: 600; color: ${C.ink}; text-decoration: underline; text-decoration-color: ${C.logo}; text-decoration-thickness: 2px; text-underline-offset: 3px;">${text}</a>`;
 }
 
-export const supportLink = (): string => renderLink(`mailto:${SUPPORT_EMAIL}`, SUPPORT_EMAIL);
+export const phoneLink = (): string => `<span style="white-space: nowrap;">${renderLink(`tel:${SUPPORT_PHONE.replace(/ /g, '')}`, SUPPORT_PHONE)}</span>`;
+
+/** "Call 0703 752 118 or email ridesupport@...": wherever help is offered. */
+export const contactUs = (): string => `Call ${phoneLink()} or email ${renderLink(`mailto:${SUPPORT_EMAIL}`, SUPPORT_EMAIL)}`;
 
 /** The website's dog-tag button: ink, with a green edge underneath and a punched hole. */
 export function renderButton(url: string, text: string): string {
@@ -257,21 +275,14 @@ export function renderCodes(codes: { label: string; code: string }[]): string {
       </tr>`).join(''), C.logo);
 }
 
-/** `data` must already be escaped (escapeFields). */
-export function renderDetailsTable(data: RegistrationData, event: MailEvent): string {
-  const ageValue = data.dob ? calculateAge(data.dob, event.date ?? undefined) : '—';
-
+/** What the rider booked. The bib has its own block. `data` must already be escaped (escapeFields). */
+export function renderEntryTable(data: RegistrationData, event: MailEvent): string {
   return renderPairs([
     { label: 'Name', value: `${data.firstName} ${data.lastName}` },
-    { label: 'Gender', value: data.gender || '—' },
-    { label: 'Circuit', value: data.circuitId.toUpperCase() },
-    { label: 'Category', value: data.category || 'Individual' },
-    { label: 'Age on ride day', value: ageValue !== null ? ageValue.toString() : '—' },
-    { label: 'ID Number', value: data.idNumber || '—' },
-    { label: 'Team', value: data.teamName || (data.family ? 'Family' : 'Individual') },
-    { label: 'Kit Size', value: data.tshirtSize || '—' },
-    { label: 'Emergency', value: data.emergencyContactName || '—' },
-    { label: 'Tel', value: data.emergencyPhone || '—' },
+    { label: 'Route', value: routeName(event, data.circuitId) },
+    ...(data.teamName ? [{ label: 'Team', value: data.teamName }] : []),
+    ...(data.tshirtSize ? [{ label: 'Kit Size', value: data.tshirtSize }] : []),
+    ...(data.amountPaid ? [{ label: 'Amount Paid', value: `KES ${data.amountPaid.toLocaleString('en-KE')}` }] : []),
   ]);
 }
 

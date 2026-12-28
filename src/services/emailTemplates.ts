@@ -1,12 +1,19 @@
 /** The email bodies: registration, raffle and enquiry (services/emailService.ts sends them). */
 import {
   WEBSITE_URL, EmailType, MailEvent, RegistrationData, RaffleTicketData, EnquiryData, bibText,
-  renderEyebrow, renderHeading, renderText, renderNote, renderLabel, renderLink, supportLink, renderButton, renderIdBlock, renderFacts, renderFields, renderCodes,
-  renderDetailsTable, renderEventMeta, renderFamilyBibs, renderChecklist, getEmailTemplate, oneLine, escapeHtml, escapeFields,
+  renderEyebrow, renderHeading, renderText, renderNote, renderLabel, renderLink, phoneLink, contactUs, routeName, mapUrl, renderButton, renderIdBlock, renderFacts, renderFields, renderCodes,
+  renderEntryTable, renderEventMeta, renderFamilyBibs, renderChecklist, getEmailTemplate, oneLine, escapeHtml, escapeFields,
 } from './emailLayout.js';
 
 // --- EMAIL GENERATORS ---
 // Each escapes what it was given first; subjects are plain text and take the event's name only.
+
+/** Kit collection and the ID rule in the website's words (its Circuits, FAQ and Terms pages). */
+const kitCollection = (event: MailEvent): string =>
+  `<strong>Kit:</strong> Collect it two to three days before ride day${event.location ? ` at ${escapeHtml(event.location)}` : ''}. Bring your confirmation and ID.`;
+const idRule = (circuitId: string): string => circuitId === 'family'
+  ? "<strong>ID:</strong> Each rider's name and date of birth must match their ID, passport or birth certificate. If they do not match, the rider cannot start and there is no refund."
+  : '<strong>ID:</strong> Your name and date of birth must match your ID, passport or birth certificate. If they do not match, you cannot start and there is no refund.';
 
 export function getConfirmationEmail(raw: RegistrationData, event: MailEvent): { subject: string; html: string } {
   const data = escapeFields(raw);
@@ -17,18 +24,19 @@ export function getConfirmationEmail(raw: RegistrationData, event: MailEvent): {
 
     ${renderIdBlock('Your bib number', bibText(data.bibNumber), 'Present this at event check-in')}
     ${data.family ? renderFamilyBibs(data.family) : ''}
-    ${renderDetailsTable(data, event)}
+    ${renderEntryTable(data, event)}
     ${renderEventMeta(data, event)}
+    ${renderButton(`${WEBSITE_URL}/account/entries`, 'View my entry')}
 
-    ${renderLabel('Before Race Day')}
+    ${renderLabel('Before Ride Day')}
     ${renderChecklist([
     '<strong>Gear:</strong> Check your bike and cycling equipment',
+    kitCollection(event),
+    idRule(data.circuitId),
     '<strong>Arrive Early:</strong> Be at the venue before your Call to Riders time',
-    '<strong>Bring ID:</strong> Required for check-in verification',
   ])}
 
-    ${renderNote(`Questions? Email us at
-      ${supportLink()}`)}`;
+    ${renderNote(`Questions? ${contactUs()}`)}`;
 
   return {
     subject: `Registration Confirmed — ${event.name}`,
@@ -42,13 +50,12 @@ export function getPaymentReminderEmail(raw: RegistrationData, event: MailEvent,
   const content = `
     ${renderEyebrow('Action Required', true)}
     ${renderHeading(`Complete your payment, ${data.firstName}.`)}
-    ${renderText('Your registration is still pending payment. Your place is confirmed once the payment is received.')}
+    ${renderText(`Your registration for ${routeName(event, data.circuitId)}${data.teamName ? ` (team ${data.teamName})` : ''} is still pending payment. Your place is confirmed once the payment is received.`)}
 
     ${renderIdBlock('Amount Due', `KES ${data.totalAmount.toLocaleString()}`, 'Complete payment to secure your place', true)}
     ${renderButton(payUrl, 'Complete Payment')}
 
-    ${renderNote(`Need help? Contact us at
-      ${supportLink()}`)}`;
+    ${renderNote(`Need help? ${contactUs()}`)}`;
 
   return {
     subject: `Payment Pending — ${event.name}`,
@@ -64,42 +71,36 @@ export function getEventReminderEmail(raw: RegistrationData, daysUntil: number, 
     7: {
       eyebrow: '1 Week To Go',
       heading: 'Time to prepare, warrior.',
-      sub: 'The countdown begins. Use this week to finalise your preparations.',
+      sub: 'Here is what to do this week.',
       preheader: "One week until the big ride — here's your checklist.",
       checklist: [
-        '<strong>Bike:</strong> Full tune-up and safety check',
-        '<strong>Gear:</strong> Confirm all equipment is ready',
-        '<strong>Nutrition:</strong> Plan your pre-ride meals',
-        '<strong>Training:</strong> Complete your final practice rides',
+        kitCollection(event),
+        idRule(data.circuitId),
+        '<strong>Helmet:</strong> You must wear a safety-certified helmet to ride.',
       ],
     },
     1: {
       eyebrow: 'Final Call',
       heading: "Tomorrow's the day.",
-      sub: "Get everything ready tonight — you'll thank yourself in the morning.",
+      sub: 'Get everything ready tonight.',
       preheader: "Final prep for tomorrow's ride.",
       checklist: [
-        '<strong>Hydration:</strong> Fill your water bottles',
-        '<strong>Documents:</strong> Pack your registration ID',
-        '<strong>Gear:</strong> Lay out your cycling kit tonight',
-        '<strong>Rest:</strong> Early night, multiple alarms',
+        '<strong>Helmet:</strong> You cannot ride without one',
+        '<strong>ID:</strong> Your ID, passport or birth certificate',
+        '<strong>Kit:</strong> Your bib number and jersey',
       ],
     },
     0: {
-      eyebrow: 'Race Day',
+      eyebrow: 'Ride Day',
       heading: "Let's ride.",
       sub: "Today's the day. See you at the starting line.",
       preheader: "Good luck out there, warrior.",
-      checklist: [
-        '<strong>Arrive Early:</strong> Be at the venue before your Call to Riders time',
-        '<strong>Warm Up:</strong> Stretch and prepare your body',
-        '<strong>Stay Safe:</strong> Follow all route marshals and guidelines',
-        '<strong>Enjoy:</strong> You earned this — ride hard',
-      ],
+      checklist: [],
     },
   };
 
   const cfg: ReminderConfig = configs[daysUntil] ?? configs[0];
+  const map = daysUntil === 7 ? null : mapUrl(event.location);
 
   const content = `
     ${renderEyebrow(cfg.eyebrow)}
@@ -108,13 +109,10 @@ export function getEventReminderEmail(raw: RegistrationData, daysUntil: number, 
 
     ${renderIdBlock('Your BIB Number', bibText(data.bibNumber), 'Present this at check-in')}
     ${renderEventMeta(data, event)}
-    ${renderDetailsTable(data, event)}
+    ${map ? renderButton(map, 'Get directions') : ''}
+    ${cfg.checklist.length ? renderLabel('Checklist') + renderChecklist(cfg.checklist) : ''}
 
-    ${renderLabel('Checklist')}
-    ${renderChecklist(cfg.checklist)}
-
-    ${renderNote(`Questions? Reach us at
-      ${supportLink()}`)}`;
+    ${renderNote(cfg.checklist.length ? `Questions? ${contactUs()}` : `Need help? Call ${phoneLink()}`)}`;
 
   return {
     subject: `${cfg.eyebrow} — ${event.name}`,
@@ -132,7 +130,7 @@ export function getRaffleConfirmationEmail(raw: RaffleTicketData, event: MailEve
     ${renderEyebrow('Raffle Entry Confirmed')}
     ${renderHeading(`You're in the draw, ${data.firstName}!`)}
     ${renderText(`Your payment of <strong>KES ${data.totalAmount.toLocaleString()}</strong> was received.
-      Your ${ticketLabel} ${data.quantity === 1 ? 'is' : 'are'} now entered in the raffle &mdash; good luck!`)}
+      Your ${ticketLabel} ${data.quantity === 1 ? 'is' : 'are'} now entered in the raffle &mdash; good luck! ${data.quantity === 1 ? 'Your ticket is' : 'Your tickets are'} attached as a PDF.`)}
 
     ${renderLabel(`Your Ticket ${data.quantity === 1 ? 'Code' : 'Codes'}`)}
     ${renderCodes(data.ids.map((code, i) => ({ label: `Ticket ${i + 1}`, code })))}
@@ -142,8 +140,7 @@ export function getRaffleConfirmationEmail(raw: RaffleTicketData, event: MailEve
     { label: 'Amount Paid', value: `KES ${data.totalAmount.toLocaleString()}`, big: true },
   ])}
 
-    ${renderNote(`The raffle draw will be announced at the event. Questions?
-      ${supportLink()}`)}`;
+    ${renderNote(`The raffle draw will be announced at the event. Questions? ${contactUs()}`)}`;
 
   return {
     subject: `Raffle Entry Confirmed — ${event.name}`,
@@ -158,7 +155,7 @@ export function getRafflePaymentReminderEmail(raw: RafflePaymentReminderData, ev
   const content = `
     ${renderEyebrow('Action Required', true)}
     ${renderHeading(`Complete your raffle entry, ${data.firstName}.`)}
-    ${renderText(`We noticed you have <strong>${ticketText}</strong> currently unpaid. Complete your payment to enter the draw for a chance to win amazing prizes!`)}
+    ${renderText(`We noticed you have <strong>${ticketText}</strong> currently unpaid. Complete your payment to enter the draw.`)}
 
     ${renderIdBlock('Total Amount Due', `KES ${data.totalAmount.toLocaleString()}`, 'Complete payment for all items to secure your entries', true)}
     ${renderButton(raw.payUrl, 'Pay now')}
@@ -209,7 +206,7 @@ export function getEnquiryAckEmail(_data: EnquiryData): { subject: string; html:
     ${renderEyebrow('Message Received')}
     ${renderHeading("We'll be in touch.")}
     ${renderText('Thank you for contacting Ride With The Warriors. We received your message and will respond within 24–48 hours.')}
-    ${renderNote('Need immediate help? Call <strong>0703 752 118</strong> or reply to this email.')}`;
+    ${renderNote(`Need immediate help? ${contactUs()}`)}`;
 
   return {
     subject: 'We received your message',
@@ -229,14 +226,9 @@ export function getTemplatePreview(type: EmailType, event: MailEvent): string {
     circuitId: 'blitz',
     totalAmount: 5000,
     status: 'PAID',
-    category: 'Elite',
     teamName: 'Velocity Squad',
-    gender: 'Male',
-    dob: '1998-03-14',
-    idNumber: '12345678',
     tshirtSize: 'L',
-    emergencyContactName: 'Jane Doe',
-    emergencyPhone: '+254712345678',
+    amountPaid: 5000,
   };
 
   switch (type) {
