@@ -60,8 +60,8 @@ describe.skipIf(!hasDb)('Participant accounts', () => {
     it('limits how many codes one address can request', async () => {
         await prisma.account.create({ data: { firstName: 'A', lastName: 'B', email: 'limit@example.com' } });
         const statuses = [];
-        for (let i = 0; i < 9; i++) statuses.push((await request.post('/api/v1/auth/start').send({ identifier: 'limit@example.com' })).status);
-        expect(statuses).toEqual([...Array(8).fill(200), 429]);
+        for (let i = 0; i < 4; i++) statuses.push((await request.post('/api/v1/auth/start').send({ identifier: 'limit@example.com' })).status);
+        expect(statuses).toEqual([200, 200, 200, 429]);
     });
 
     it('links existing records on login and only shows them to their owner', async () => {

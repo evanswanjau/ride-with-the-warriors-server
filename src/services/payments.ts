@@ -61,6 +61,9 @@ function attemptsWhere(target: PaymentTarget): Prisma.PaymentWhereInput {
     }
 }
 
+/** Seconds until a prompt sent at `sentAt` no longer blocks a new one. */
+export const inFlightFor = (sentAt: Date, now = new Date()) => Math.max(1, Math.ceil((sentAt.getTime() + IN_FLIGHT_MS - now.getTime()) / 1000));
+
 /** Why no prompt may be sent for an item now. */
 export type NoPrompt =
     | 'busy' // another prompt for it was sent less than IN_FLIGHT_MS ago
@@ -138,11 +141,16 @@ export async function beginAttempt(target: PaymentTarget, ref: string, amount: n
         if (!byHand && items.some(i => i.amount !== null && i.amount !== Math.round(amount))) return 'changed';
 
         const where = attemptsWhere(target);
-        // Paid while the item is still being settled; or paid too little and waiting for an admin.
-        const taken = await tx.payment.findMany({ where: { ...where, OR: [{ status: 'FLAGGED' }, { status: 'PAID', problemResolvedAt: null }] }, select: { status: true, problem: true } });
+        // Paid while the item is still being settled; paid too little and waiting for an admin; or a
+        // prompt that is out. One question, not two: the answer to a prompt does not wait for this
+        // lock, and a payment that turned PAID between two questions would be missed by both.
+        const taken = await tx.payment.findMany({
+            where: { ...where, OR: [{ status: 'FLAGGED' }, { status: 'PAID', problemResolvedAt: null }, { status: 'PENDING', createdAt: { gt: new Date(now.getTime() - IN_FLIGHT_MS) } }] },
+            select: { status: true, problem: true },
+        });
         if (taken.some(p => p.status === 'PAID' && !p.problem)) return 'paid';
-        if (taken.length) return 'checking';
-        if (await tx.payment.count({ where: { ...where, status: 'PENDING', createdAt: { gt: new Date(now.getTime() - IN_FLIGHT_MS) } } })) return 'busy';
+        if (taken.some(p => p.status !== 'PENDING')) return 'checking';
+        if (taken.length) return 'busy';
 
         if (byHand?.receipt && await codeUsed(tx, byHand.receipt)) return 'code-used';
 

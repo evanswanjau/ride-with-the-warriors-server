@@ -124,10 +124,12 @@ describe.skipIf(!process.env.DATABASE_URL)('safety', () => {
             }
         });
 
-        it('one person can log in five times in a row; codes stop well after that', async () => {
+        it('one person gets three codes in ten minutes, and is told how long to wait for the next', async () => {
             const start = () => request.post('/api/v1/auth/start').send({ identifier: 'again@example.com', firstName: 'A' });
-            for (let i = 0; i < 8; i++) expect((await start()).status).toBe(200);
-            expect((await start()).body.error.code).toBe('TOO_MANY_CODES');
+            for (let i = 0; i < 3; i++) expect((await start()).status).toBe(200);
+            const blocked = (await start()).body.error;
+            expect(blocked.code).toBe('TOO_MANY_CODES');
+            expect(blocked.details.retryAfterSeconds).toBeGreaterThan(0);
         });
 
         it('20 guesses at the same moment count as 20', async () => {

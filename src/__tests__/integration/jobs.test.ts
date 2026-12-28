@@ -1,7 +1,8 @@
 /** The timed jobs of the server itself (services/jobs.ts), and the database's own lock. */
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
 import { randomUUID } from 'crypto';
 import { prisma } from '../../storage/prisma.js';
+import { smsService } from '../../services/smsService.js';
 import { runDailyJobs, runMinuteJobs } from '../../services/jobs.js';
 import { syncRiderModel } from '../../services/backfills/riderModel.js';
 import { cleanEntries } from '../fixtures/entryFlows.js';
@@ -30,6 +31,14 @@ describe.skipIf(!process.env.DATABASE_URL)('timed jobs', () => {
         await prisma.otpCode.create({ data: { channel: 'EMAIL', destination: 'old@example.com', purpose: 'LOGIN', codeHash: 'x', expiresAt: old } });
         await runDailyJobs();
         expect(await prisma.otpCode.count()).toBe(0);
+    });
+
+    it('check the SMS credit every night, so the organisers hear when it is low', async () => {
+        const check = vi.spyOn(smsService, 'checkCredit').mockResolvedValue(42);
+        expect(await runDailyJobs()).toMatchObject({ smsCredit: 42 });
+        check.mockRejectedValue(new Error('no answer'));
+        expect(await runDailyJobs()).toMatchObject({ smsCredit: null });
+        check.mockRestore();
     });
 
     it('every table is closed to anyone but the server', async () => {

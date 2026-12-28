@@ -12,7 +12,7 @@ vi.mock('../../services/dtbService.js', async (importOriginal) => ({
 
 import { prisma } from '../../storage/prisma.js';
 import { syncRiderModel } from '../../services/backfills/riderModel.js';
-import { recordAttempt, settlePayment } from '../../services/payments.js';
+import { beginAttempt, recordAttempt, settlePayment } from '../../services/payments.js';
 import { adminWith, removeTestAdmins } from './adminHelpers.js';
 import { callback, cleanEntries, login, PHONE, request } from '../fixtures/entryFlows.js';
 
@@ -173,6 +173,24 @@ describe.skipIf(!process.env.DATABASE_URL)('money to sort out', () => {
             const both = await Promise.all([1, 2].map(() => post('payments/record', { registrationId: e.id, amountKes: 2000, method: 'CASH', note: 'Desk' })));
             expect(both.map(r => r.status).sort()).toEqual([201, 409]);
         });
+
+        it('money that settles while another try is being checked is never missed', async () => {
+            const DESK = { method: 'CASH', recordedBy: 'desk', receipt: null, note: '' };
+            const slips: string[] = [];
+            for (let round = 0; round < 40; round++) {
+                const e = await entry();
+                const target = { purpose: 'REGISTRATION' as const, entryId: e.entryId, registrationId: e.id };
+                const first = await beginAttempt(target, `first-${e.id}`, 2000, null, new Date(), DESK);
+                expect(typeof first).toBe('object');
+                // The answer to the first prompt arrives while more tries for the same entry are checked.
+                const [, ...tries] = await Promise.all([
+                    prisma.payment.updateMany({ where: { checkoutRequestId: `first-${e.id}` }, data: { status: 'PAID' } }),
+                    ...[1, 2, 3, 4].map(n => beginAttempt(target, `again-${n}-${e.id}`, 2000, null, new Date(), DESK)),
+                ]);
+                slips.push(...tries.filter(t => typeof t === 'object').map(() => `round ${round}`));
+            }
+            expect(slips).toEqual([]);
+        }, 30_000);
 
         it('accepting a short payment records what came in', async () => {
             const e = await entry();

@@ -11,14 +11,16 @@
 import { randomUUID } from 'crypto';
 import { prisma } from '../storage/prisma.js';
 import { paymentGateway } from './paymentGateway.js';
-import { beginAttempt, IN_FLIGHT_MS, openAttempts, settlePayment, type NoPrompt, type PaymentTarget } from './payments.js';
+import { beginAttempt, inFlightFor, IN_FLIGHT_MS, openAttempts, settlePayment, type NoPrompt, type PaymentTarget } from './payments.js';
 import { askGateway } from './reconciliation.js';
 import { BIKES_SOLD_OUT } from './events.js';
 
 export type PromptResult =
     | { kind: 'sent'; ref: string; message: string }
     | { kind: 'refused'; message: string }
-    | { kind: NoPrompt };
+    /** Another prompt for this item is still in flight, for `retryAfterSeconds` more. */
+    | { kind: 'busy'; retryAfterSeconds: number }
+    | { kind: Exclude<NoPrompt, 'busy'> };
 
 const simulated = () => process.env.PAYMENT_MODE === 'simulate';
 
@@ -34,6 +36,10 @@ export async function sendItemPrompt(target: PaymentTarget, amount: number, phon
     await checkOlderPrompts(target, now);
     const ref = simulated() ? `SIM-${randomUUID()}` : randomUUID();
     const begun = await beginAttempt(target, ref, amount, phone, now);
+    if (begun === 'busy') {
+        const [out] = await openAttempts(target);
+        return { kind: begun, retryAfterSeconds: out ? inFlightFor(out.createdAt, now) : 1 };
+    }
     if (typeof begun === 'string') return { kind: begun };
 
     if (simulated()) {
@@ -83,5 +89,6 @@ export function promptReply(result: PromptResult, failed = 500): PromptReply {
     if (result.kind === 'sent') return { status: 200, body: { success: true, transactionReference: result.ref, message: result.message } };
     if (result.kind === 'refused') return { status: failed, body: { error: { code: 'PAYMENT_FAILED', message: result.message } } };
     const [status, code, message] = REFUSALS[result.kind];
-    return { status, body: { error: { code, message } } };
+    const details = result.kind === 'busy' ? { retryAfterSeconds: result.retryAfterSeconds } : undefined;
+    return { status, body: { error: { code, message, ...(details ? { details } : {}) } } };
 }

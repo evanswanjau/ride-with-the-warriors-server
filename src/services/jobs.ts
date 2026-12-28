@@ -11,6 +11,7 @@ import { cleanupNotifications, processOutbox } from './outbox.js';
 import { expireStalePayments, finishPaidItems } from './payments.js';
 import { reconcilePayments } from './reconciliation.js';
 import { runReminders } from './reminderScheduler.js';
+import { smsService } from './smsService.js';
 import { messagingDisabled } from '../utils/messaging.js';
 
 export const TIME_ZONE = 'Africa/Nairobi';
@@ -29,12 +30,13 @@ export async function runPaymentCheck() {
     return summary;
 }
 
-/** At night: old login codes, sessions and sent messages, and prompts nobody answered. */
+/** At night: old login codes, sessions and sent messages, prompts nobody answered, and the SMS credit. */
 export async function runDailyJobs() {
     const expired = await expireStalePayments();
     const logins = await cleanupExpiredLogins();
     const notificationsRemoved = await cleanupNotifications();
-    return { expired, ...logins, notificationsRemoved };
+    const smsCredit = await smsService.checkCredit().catch(err => { console.error('[Jobs] SMS credit check failed:', err); return null; });
+    return { expired, ...logins, notificationsRemoved, smsCredit };
 }
 
 /** Wraps a job so that it never overlaps itself and never throws into the timer. */

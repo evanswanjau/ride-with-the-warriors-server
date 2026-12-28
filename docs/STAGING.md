@@ -47,9 +47,31 @@ here touches it.
   | Vercel Pro | about USD 20 a month per member | yes | add two lines to `vercel.json` | Simplest if you upgrade for other reasons. |
   | GitHub Actions schedule | free | no (5 minutes at best, often late) | workflow file | Actions are billing-blocked on this account. |
 
-  Recommended: cron-job.org. Create a job for `https://ride-with-the-warriors-server.vercel.app/api/cron/notifications`,
-  every minute, method GET, header `Authorization: Bearer <CRON_SECRET>`, failure notifications on.
+  Recommended: cron-job.org. Steps:
+
+  1. In Vercel, open the server project, Settings, Environment Variables, and copy the value of `CRON_SECRET`.
+  2. Sign up at https://cron-job.org (free) and confirm the email.
+  3. Press "Create cronjob". Title: `RWTW messages`.
+     URL: `https://ride-with-the-warriors-server.vercel.app/api/cron/notifications` (for the live site, the live server's address).
+  4. Schedule: every minute.
+  5. Under "Advanced", add a header. Key: `Authorization`. Value: the word `Bearer`, one space, then the secret. Method: GET.
+  6. Turn on the notification for when the job fails. Save.
+  7. Press "Test run". Status 200 means it works; 401 means the secret or the word `Bearer` is wrong.
+
   Add a second job every 5 minutes for `/api/cron/reconcile-payments` once DTB gives the status URL.
+### SMS alerts and request limits
+
+- `ALERT_EMAIL` (comma separated; `SUPPORT_EMAIL` when empty) gets an email when TextSMS refuses a
+  message (at most one per 6 hours) and once a day while the credit is under `SMS_LOW_CREDIT`
+  (default 500; checked by `/api/cron/daily`). On the test website the address must also be in
+  `MESSAGING_ALLOWLIST`.
+- Limits belong to the person (account, phone or email); the limit per internet address is high,
+  because many riders share one. See `src/middleware/rateLimit.ts` and `src/services/otpService.ts`.
+  Login code limits are counted in the database. The others are counted in each server copy's memory.
+- The server trusts one proxy (`trust proxy` 1), which is right for Vercel: it sets the caller's
+  address itself. If another proxy (for example Cloudflare) is ever put in front of the server,
+  change this, or every rider counts as one address.
+
 - The server **refuses to start** on Vercel without `APP_URL`, `CRON_SECRET` and `DATABASE_URL`
   (and, with `APP_ENV=uat`, without `DTB_CALLBACK_SECRET` and `OTP_PEPPER` of 32+ characters).
   The deploy then fails its first request with `[config] Refusing to start`; read the function

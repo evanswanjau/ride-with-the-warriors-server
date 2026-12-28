@@ -12,7 +12,7 @@ What changed after the review of 28 December 2026, what the website and admin st
 - **Timed jobs** (`services/jobs.ts`) run inside the server, on Kenyan time: unfinished payments every minute, reminders and cleaning daily. `Event.remindersOn` switches reminders off for an event.
 - **Reminders** go only to people of the current event. A payment reminder goes to whoever pays, every 3 days, at most 10 times.
 - **Messages.** Ten at a time, up to 300 a minute; messages to one person go before messages to everyone. A failed one is tried again for about a day; "retry failed" goes back one week and skips what is too late. A sent SMS means TextSMS took it: whether it arrived is not known yet (its delivery report call, `/api/services/getdlr/`, does not say in its documentation what it answers; `SmsLog.messageId` is kept for it).
-- **Limits.** Limits per internet address are wide, because many phones share one. What protects a person is counted per phone, email or account in the database: 8 login codes per 10 minutes, 5 guesses per code.
+- **Limits.** Limits per internet address are wide, because many phones share one. What protects a person is counted per phone, email or account in the database: 3 login codes per 10 minutes and 8 per hour, 5 guesses per code. Every refusal says when to try again.
 - **Logs** never hold a whole phone number or email (`utils/logPrivacy.ts`).
 
 ## New for the website and admin (not built yet)

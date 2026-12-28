@@ -10,7 +10,7 @@ import { checkDuplicates } from '../services/registrationDuplicates.js';
 import { amountDue, entryRiders, getRider } from '../services/registrations/entries.js';
 import { registrationPaymentsRouter } from './registrationPayments.js';
 import { requireUser, optionalUser, UserRequest } from '../middleware/userAuth.js';
-import { quoteLimiter } from '../middleware/rateLimit.js';
+import { quoteIpLimiter, quoteLimiter } from '../middleware/rateLimit.js';
 import { currentEvent } from '../services/events.js';
 
 export const registrationsRouter = Router();
@@ -60,7 +60,7 @@ async function parseEntry(base: QuoteRequest, eventYear: number): Promise<Parsed
   return { payload: { teamDetails } };
 }
 
-registrationsRouter.post('/quote', quoteLimiter, optionalUser, async (req: UserRequest, res, next) => {
+registrationsRouter.post('/quote', quoteIpLimiter, optionalUser, quoteLimiter, async (req: UserRequest, res, next) => {
   try {
     const base = quoteRequestSchema.parse(req.body);
 

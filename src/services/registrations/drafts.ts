@@ -15,7 +15,7 @@ import type { Prisma, RegistrationGroup } from '../../generated/client/index.js'
 import { prisma } from '../../storage/prisma.js';
 import { entryTypeError, entryTypeOf, findCircuit } from '../circuits.js';
 import { BIKES_SOLD_OUT, bikesLeft, type EventRow } from '../events.js';
-import { IN_FLIGHT_MS } from '../payments.js';
+import { inFlightFor, IN_FLIGHT_MS } from '../payments.js';
 import { entryCode, entryRiders } from './entries.js';
 import { priceDraft, writeDraftPrice, ageOnRideDay } from './draftPricing.js';
 import { checkDraft, draftWarnings, type Missing } from './draftCheck.js';
@@ -49,10 +49,11 @@ export async function assertEditable(tx: Tx, entry: Pick<RegistrationGroup, 'id'
             registrationGroupId: entry.id, bikeHireId: null,
             OR: [{ status: 'PENDING', createdAt: { gt: new Date(Date.now() - IN_FLIGHT_MS) } }, { status: 'FLAGGED' }, { status: 'PAID', problemResolvedAt: null }],
         },
-        select: { status: true },
+        orderBy: { createdAt: 'desc' },
+        select: { status: true, createdAt: true },
     });
     if (money.some(p => p.status !== 'PENDING')) throw new DraftError(409, 'PAYMENT_BEING_CHECKED', 'We are checking your payment, so the entry cannot be changed right now.');
-    if (money.length) throw new DraftError(409, 'PAYMENT_IN_PROGRESS', 'An M-Pesa prompt for this entry was just sent. Complete it on your phone, or wait two minutes to change the entry.');
+    if (money.length) throw new DraftError(409, 'PAYMENT_IN_PROGRESS', 'An M-Pesa prompt for this entry was just sent. Complete it on your phone, or wait two minutes to change the entry.', { retryAfterSeconds: inFlightFor(money[0].createdAt) });
 }
 
 /** Riders in position order, as the pricing and the bike hire need them. */

@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { randomUUID } from 'crypto';
 import { prisma } from '../storage/prisma.js';
 import { promptReply, sendItemPrompt } from '../services/prompt.js';
-import { raffleRateLimiter } from '../middleware/rateLimit.js';
+import { raffleIpLimiter, raffleLimiter } from '../middleware/rateLimit.js';
 import { requireUser, UserRequest } from '../middleware/userAuth.js';
 import { removeUnpaidTickets } from '../services/raffleBuyers.js';
 import { currentEvent, eventForYear, raffleOpen } from '../services/events.js';
@@ -32,7 +32,7 @@ async function ticketsTotal(ticketIds: string[]): Promise<number> {
 // see services/numbering.ts. Unpaid tickets only have a UUID id.
 
 // ─── POST / — Create raffle ticket(s) (UNPAID) ──────────────────────────────────
-raffleRouter.post('/', requireUser, raffleRateLimiter, async (req: UserRequest, res) => {
+raffleRouter.post('/', raffleIpLimiter, requireUser, raffleLimiter, async (req: UserRequest, res) => {
   try {
     // Tickets are always for the current (newest) event, at its price.
     const event = await currentEvent();

@@ -22,7 +22,7 @@ import { requireUser, UserRequest } from '../middleware/userAuth.js';
 import { writeAccountAudit } from '../middleware/adminAudit.js';
 import { sendContactChangedEmail } from '../services/emailService.js';
 import { smsService } from '../services/smsService.js';
-import { contactLimiter, loginStartLimiter, loginVerifyLimiter } from '../middleware/rateLimit.js';
+import { contactLimiter, ipKey, loginStartLimiter, loginVerifyLimiter } from '../middleware/rateLimit.js';
 
 export const authRouter = Router();
 
@@ -45,7 +45,8 @@ function badIdentifier(res: Response) {
 function otpFailure(res: Response, err: unknown) {
     if (err instanceof OtpError) {
         const status = err.code === 'TOO_MANY_CODES' || err.code === 'TOO_MANY_ATTEMPTS' ? 429 : err.code === 'SEND_FAILED' ? 502 : 400;
-        return res.status(status).json({ error: { code: err.code, message: err.message } });
+        if (err.retryAfterSeconds) res.setHeader('Retry-After', String(err.retryAfterSeconds));
+        return res.status(status).json({ error: { code: err.code, message: err.message, ...(err.retryAfterSeconds ? { details: { retryAfterSeconds: err.retryAfterSeconds } } : {}) } });
     }
     throw err;
 }
@@ -74,8 +75,8 @@ authRouter.post('/start', loginStartLimiter, async (req, res, next) => {
 
         try {
             const { devCode } = existing
-                ? await issueOtp(id, 'LOGIN')
-                : await issueOtp(id, 'SIGNUP', { firstName: body.data.firstName, lastName: body.data.lastName ?? '' });
+                ? await issueOtp(id, 'LOGIN', undefined, ipKey(req))
+                : await issueOtp(id, 'SIGNUP', { firstName: body.data.firstName, lastName: body.data.lastName ?? '' }, ipKey(req));
             return res.json({ ok: true, isNewAccount: !existing, channel: id.kind, sentTo: masked(id), ...(devCode ? { devCode } : {}) });
         } catch (err) {
             return otpFailure(res, err);
@@ -143,7 +144,7 @@ authRouter.post('/logout', requireUser, async (req: UserRequest, res, next) => {
 
 // ─── Add or change the logged-in account's email or phone ─────────────────────
 
-authRouter.post('/contact/start', requireUser, loginStartLimiter, contactLimiter, async (req: UserRequest, res, next) => {
+authRouter.post('/contact/start', loginStartLimiter, requireUser, contactLimiter, async (req: UserRequest, res, next) => {
     try {
         const id = parseIdentifier(req.body?.identifier);
         if (!id) return badIdentifier(res);
@@ -157,7 +158,7 @@ authRouter.post('/contact/start', requireUser, loginStartLimiter, contactLimiter
         }
         try {
             const purpose = current ? 'CHANGE_CONTACT' : 'ADD_CONTACT';
-            const { devCode } = await issueOtp(id, purpose, { accountId: req.account!.id });
+            const { devCode } = await issueOtp(id, purpose, { accountId: req.account!.id }, ipKey(req));
             return res.json({ ok: true, change: !!current, sentTo: masked(id), ...(devCode ? { devCode } : {}) });
         } catch (err) {
             return otpFailure(res, err);
@@ -180,7 +181,7 @@ async function noticeToOldContact(kind: 'email' | 'phone', oldValue: string, new
     }
 }
 
-authRouter.post('/contact/verify', requireUser, loginVerifyLimiter, async (req: UserRequest, res, next) => {
+authRouter.post('/contact/verify', loginVerifyLimiter, requireUser, async (req: UserRequest, res, next) => {
     try {
         const body = verifySchema.safeParse(req.body);
         if (!body.success) return res.status(400).json({ error: { code: 'VALIDATION', message: 'Enter the 6-digit code.' } });

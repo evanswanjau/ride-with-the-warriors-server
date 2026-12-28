@@ -1,5 +1,5 @@
 /** The email bodies: registration, raffle and enquiry (services/emailService.ts sends them). */
-import { SUPPORT_EMAIL, WEBSITE_URL, C, EmailType, MailEvent, RegistrationData, RaffleTicketData, EnquiryData, bibText, renderButton, renderIdBlock, renderDetailsTable, renderEventMeta, renderChecklist, getEmailTemplate, oneLine, escapeHtml, escapeFields } from './emailLayout.js';
+import { SUPPORT_EMAIL, WEBSITE_URL, C, EmailType, MailEvent, RegistrationData, RaffleTicketData, EnquiryData, bibText, renderButton, renderIdBlock, renderDetailsTable, renderEventMeta, renderFamilyBibs, renderChecklist, getEmailTemplate, oneLine, escapeHtml, escapeFields } from './emailLayout.js';
 
 // --- EMAIL GENERATORS ---
 // Each escapes what it was given first; subjects are plain text and take the event's name only.
@@ -20,6 +20,7 @@ export function getConfirmationEmail(raw: RegistrationData, event: MailEvent): {
     </p>
 
     ${renderIdBlock('Your bib number', bibText(data.bibNumber), 'Present this at event check-in')}
+    ${data.family ? renderFamilyBibs(data.family) : ''}
     ${renderDetailsTable(data, event)}
     ${renderEventMeta(data, event)}
 

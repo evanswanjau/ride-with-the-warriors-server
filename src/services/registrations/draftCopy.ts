@@ -54,6 +54,10 @@ export async function copyFromEntry(accountId: string, event: EventRow, fromEntr
     if (!draft || draft._count.registrations === 0) await saveDraftHeader(accountId, event, header);
 
     const { entryId, result } = await withDraft(accountId, event, async (tx, entry) => {
+        // The captain is usually on the draft already, so its header was kept: bring the name too.
+        if (entry.type === 'team' && !entry.teamName && source.teamName) {
+            await tx.registrationGroup.update({ where: { id: entry.id }, data: { teamName: source.teamName } });
+        }
         const rows = await tx.registration.findMany({
             where: { registrationGroupId: source.id, status: { not: 'CANCELLED' } },
             orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }, { id: 'asc' }],

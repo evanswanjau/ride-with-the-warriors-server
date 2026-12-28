@@ -57,6 +57,8 @@ export interface RegistrationData {
   tshirtSize?: string | null;
   emergencyContactName?: string | null;
   emergencyPhone?: string | null;
+  /** A family entry: everyone on it, with their bibs. */
+  family?: { name: string; bibNumber: string | null }[];
 }
 
 export interface RaffleTicketData {
@@ -163,9 +165,9 @@ export function renderDetailsTable(data: RegistrationData, event: MailEvent): st
     { label: 'Gender', value: data.gender || '—' },
     { label: 'Circuit', value: data.circuitId.toUpperCase() },
     { label: 'Category', value: data.category || 'Individual' },
-    { label: 'Age', value: ageValue !== null ? ageValue.toString() : '—' },
+    { label: 'Age on ride day', value: ageValue !== null ? ageValue.toString() : '—' },
     { label: 'ID Number', value: data.idNumber || '—' },
-    { label: 'Team', value: data.teamName || 'Individual' },
+    { label: 'Team', value: data.teamName || (data.family ? 'Family' : 'Individual') },
     { label: 'Kit Size', value: data.tshirtSize || '—' },
     { label: 'Emergency', value: data.emergencyContactName || '—' },
     { label: 'Tel', value: data.emergencyPhone || '—' },
@@ -265,6 +267,21 @@ export function renderChecklist(items: string[]): string {
   });
   return `
     <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="margin: 16px 0;">
+      ${rows}
+    </table>`;
+}
+
+/** The bib of everyone on a family entry: the children have no email of their own. */
+export function renderFamilyBibs(family: NonNullable<RegistrationData['family']>): string {
+  const rows = family.map(r => `
+      <tr>
+        <td style="padding: 11px 14px; border-bottom: 1px solid ${C.borderLight}; font-size: 14px; font-weight: 600; color: ${C.textMain};">${escapeHtml(r.name)}</td>
+        <td align="right" style="padding: 11px 14px; border-bottom: 1px solid ${C.borderLight}; font-family: 'Courier New', monospace; font-size: 18px; font-weight: 700; color: ${C.primary};">${r.bibNumber ?? '—'}</td>
+      </tr>`).join('');
+  return `
+    <p style="margin: 20px 0 8px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
+      font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">Your family's bib numbers</p>
+    <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="margin: 0 0 24px; border: 1px solid ${C.border};">
       ${rows}
     </table>`;
 }

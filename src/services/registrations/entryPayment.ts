@@ -64,7 +64,7 @@ export async function startEntryPayment(stored: RegistrationGroup, riderId: stri
         // Paid while this tap was on its way (the paid entry is no longer a draft).
         const now = await prisma.registrationGroup.findUnique({ where: { id: stored.id }, select: { status: true } });
         if (now && now.status !== 'UNPAID') return alreadyPaid;
-        return refusal(err.status, err.code, err.message);
+        return refusal(err.status, err.code, err.message, err.details);
     }
     const missing = await missingForPayment(entry, event);
     if (missing.length) return incomplete(missing);

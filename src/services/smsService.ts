@@ -3,6 +3,7 @@ import type { Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
 import { messagingDisabled, logSuppressed, filterAllowedPhones } from '../utils/messaging.js';
 import { enqueue, hideLinks, sendNow, registerDeliverer } from './outbox.js';
+import { alertSmsFailing, warnIfLowCredit } from './smsAlerts.js';
 
 const BASE_URL = 'https://sms.textsms.co.ke/api/services';
 
@@ -91,8 +92,18 @@ async function sendViaMailpit(recipients: string[], message: string, logMessage:
     return { success: successCount > 0 || numbers.length === 0, successCount, failedCount };
 }
 
-/** `error`: why nothing was sent, in the provider's words. */
-type SendResult = { success: boolean; successCount: number; failedCount: number; error?: string };
+type SendResult = {
+    success: boolean; successCount: number; failedCount: number;
+    /** Why the provider refused (single sends only). */
+    reason?: string;
+    /** The number itself is wrong, so the failure says nothing about the service. */
+    badNumber?: boolean;
+};
+
+/** TextSMS response code for an invalid mobile number. */
+const INVALID_NUMBER = '1003';
+/** A rider waits for a login code, so give up on a provider that does not answer. */
+const CODE_TIMEOUT_MS = 10_000;
 
 /** A log row that cannot be saved must not make a sent SMS look failed: it would be sent again. */
 const saveLog = (data: Prisma.SmsLogCreateManyInput[]) => data.length === 0 ? undefined
@@ -150,7 +161,7 @@ export const smsService = {
      * Sends right now through the configured driver and writes SmsLog. Used by the outbox
      * worker; everything else calls sendSMS.
      */
-    async deliverSMS(recipients: string[], message: string, opts: { logAs?: string } = {}): Promise<SendResult> {
+    async deliverSMS(recipients: string[], message: string, opts: { logAs?: string; timeoutMs?: number } = {}): Promise<SendResult> {
         const logMessage = opts.logAs ?? hideLinks(message);
         if (messagingDisabled('sms')) {
             logSuppressed('sms', recipients.length);
@@ -165,7 +176,7 @@ export const smsService = {
         const { apiKey, partnerId, shortcode } = getCredentials();
         if (!apiKey || !partnerId) {
             console.error("[SMS Service] Credentials not set.");
-            return { success: false, successCount: 0, failedCount: recipients.length, error: 'TEXTSMS_API_KEY or TEXTSMS_PARTNER_ID is not set' };
+            return { success: false, successCount: 0, failedCount: recipients.length, reason: 'The TextSMS key or partner ID is not set' };
         }
 
         const formattedRecipients = recipients
@@ -177,6 +188,8 @@ export const smsService = {
         try {
             let successCount = 0;
             let failedCount = 0;
+            let reason: string | undefined;
+            let badNumber = false;
             const logsData: Prisma.SmsLogCreateManyInput[] = [];
 
             // If only one recipient, use the single send endpoint
@@ -190,7 +203,8 @@ export const smsService = {
                         message: message,
                         shortcode: shortcode,
                         mobile: formattedRecipients[0]
-                    })
+                    }),
+                    signal: opts.timeoutMs ? AbortSignal.timeout(opts.timeoutMs) : undefined,
                 });
 
                 const result = await response.json() as TextSmsResponse;
@@ -201,7 +215,11 @@ export const smsService = {
                     const responseCode = res['response-code'] || res['respose-code'];
                     const isSuccess = responseCode === 200 || responseCode === "200";
                     if (isSuccess) successCount++;
-                    else failedCount++;
+                    else {
+                        failedCount++;
+                        badNumber = String(responseCode) === INVALID_NUMBER;
+                        reason = `${res['response-description'] ?? 'no reason given'} (code ${responseCode ?? 'none'})`;
+                    }
 
                     logsData.push({
                         phoneNumber: String(res.mobile),
@@ -256,8 +274,7 @@ export const smsService = {
             }
 
             await saveLog(logsData);
-            const refused = logsData.length > 0 && successCount === 0 ? logsData[0].status : undefined;
-            return { success: successCount > 0, successCount, failedCount, error: refused };
+            return { success: successCount > 0, successCount, failedCount, reason, badNumber };
         } catch (error) {
             const errorText = (error as Error).message;
             console.error(`[SMS Service] Error sending SMS:`, errorText);
@@ -268,7 +285,7 @@ export const smsService = {
             }));
             await saveLog(failedLogs);
 
-            return { success: false, successCount: 0, failedCount: recipients.length, error: errorText };
+            return { success: false, successCount: 0, failedCount: recipients.length, reason: errorText };
         }
     },
 
@@ -289,7 +306,8 @@ export const smsService = {
                 body: JSON.stringify({
                     apikey: apiKey,
                     partnerID: partnerId
-                })
+                }),
+                signal: AbortSignal.timeout(CODE_TIMEOUT_MS),
             });
 
             const data = await response.json();
@@ -299,7 +317,16 @@ export const smsService = {
             console.error(`[SMS Service] Error fetching balance:`, (error as Error).message);
             return null;
         }
-    }
+    },
+
+    /**
+     * Daily: emails the organisers when the SMS credit is low. Returns the credit, or null
+     * when real SMS are off here or the balance is not known.
+     */
+    async checkCredit(): Promise<number | null> {
+        if (messagingDisabled('sms') || smsDriver() !== 'textsms') return null;
+        return warnIfLowCredit(await smsService.checkBalance());
+    },
 };
 
 
@@ -307,6 +334,10 @@ export const smsService = {
 // so the row is retried.
 registerDeliverer('SMS', async ({ recipient, payload, template }) => {
     const { message } = payload as { message: string };
-    const result = await smsService.deliverSMS([recipient], message, template === 'otp' ? { logAs: OTP_LOG_TEXT } : {});
-    if (!result.success) throw new Error(`SMS not accepted: ${result.error ?? 'no reason given'}`);
+    const result = await smsService.deliverSMS([recipient], message, template === 'otp' ? { logAs: OTP_LOG_TEXT, timeoutMs: CODE_TIMEOUT_MS } : {});
+    if (!result.success) {
+        const reason = result.reason ?? 'no answer from the provider';
+        if (!result.badNumber) await alertSmsFailing(reason);
+        throw new Error(`SMS provider did not accept the message: ${reason}`);
+    }
 });
