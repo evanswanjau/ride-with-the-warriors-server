@@ -15,6 +15,7 @@ import { prisma } from '../../storage/prisma.js';
 import { currentEvent } from '../../services/events.js';
 import { adminWith, removeTestAdmins } from './adminHelpers.js';
 import { adult, callback, cleanEntries, login, PHONE, request } from '../fixtures/entryFlows.js';
+import { amountDue } from '../../services/registrations/amounts.js';
 
 type Session = Awaited<ReturnType<typeof login>>;
 type Draft = { id: string; riders: { id: string; riderProfileId: string }[]; missing: { code: string }[]; warnings: { code: string }[] };
@@ -100,6 +101,43 @@ describe.skipIf(!process.env.DATABASE_URL)('changing riders', () => {
             expect(await prisma.payment.findFirstOrThrow()).toMatchObject({ problemResolution: 'REFUNDED', refundedKes: null });
             const list = await request.get('/api/v1/admin/payments').set(admin);
             expect(list.body.totals).toMatchObject({ refundedKes: amount, netKes: 0 });
+        });
+    });
+
+    describe('the amount due, for recording a payment by hand', () => {
+        const due = async (id: string) => (await request.get(`/api/v1/admin/registrations/${id}`).set(admin)).body.entry.due;
+        const record = (registrationId: string, amountKes: number) => request.post('/api/v1/admin/payments/record').set(admin).send({ registrationId, method: 'CASH', amountKes, note: 'Paid at the office' });
+
+        it('is the price with the hire bike, and settles the entry', async () => {
+            const e = await draft(s, { hireBike: true });
+            const bike = await prisma.bikeHire.findFirstOrThrow({ where: { registrationId: e.riders[0].id } });
+            const asked = await due(e.riders[0].id);
+            expect(asked).toEqual({ amountKes: (await rowOf(e.riders[0].id)).totalAmount + bike.amount, share: false });
+            expect((await record(e.riders[0].id, asked.amountKes)).body.payment.problem).toBeNull();
+            expect((await entryOf(e.id)).status).toBe('PAID');
+            expect(await due(e.riders[0].id)).toBeNull();
+        });
+
+        it('is the whole team price for any rider when the captain pays', async () => {
+            const e = await team();
+            const asked = await due(e.riders[3].id);
+            expect(asked).toEqual({ amountKes: amountDue(await entryOf(e.id)), share: false });
+            expect((await record(e.riders[3].id, asked.amountKes)).body.payment.problem).toBeNull();
+            expect((await entryOf(e.id)).status).toBe('PAID');
+        });
+
+        it('is the rider\'s own share when each pays, the same before and after the first payment', async () => {
+            const e = await team(s, { payMode: 'EACH', hireBike: true });
+            const before = [];
+            for (const r of e.riders) before.push(await due(r.id));
+            expect(before.every(d => d.share)).toBe(true);
+            expect(before.reduce((sum, d) => sum + d.amountKes, 0)).toBe(amountDue(await entryOf(e.id)));
+            for (const [i, r] of e.riders.entries()) {
+                expect(await due(r.id)).toEqual(before[i]);
+                expect((await record(r.id, before[i].amountKes)).body.payment.problem).toBeNull();
+                expect(await due(r.id)).toBeNull();
+            }
+            expect((await entryOf(e.id)).status).toBe('PAID');
         });
     });
 

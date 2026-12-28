@@ -21,6 +21,7 @@ import { IN_FLIGHT_MS } from '../payments.js';
 import { holdRiderPlace, releaseRiderPlace } from '../riderCap.js';
 import { amountDue } from './entries.js';
 import { DraftError } from './drafts.js';
+import { priceDraft } from './draftPricing.js';
 import { hashToken, newToken, payLink, messagesTo, queueLinkMessage, sendableLinks } from './entryMessages.js';
 import { capRefusal, freshDraft, missingForPayment, refusal, sendPrompt, type PaymentReply } from './entryPayment.js';
 import { splitEvenly } from './riderRows.js';
@@ -32,6 +33,33 @@ const PAY_TOKEN_BYTES = 12;
 export const isSplit = (entry: Pick<RegistrationGroup, 'type' | 'payMode'>) => entry.type === 'team' && entry.payMode === 'EACH';
 
 const ordered = [{ position: { sort: 'asc' as const, nulls: 'last' as const } }, { createdAt: 'asc' as const }, { id: 'asc' as const }];
+
+/** The price shared evenly; a rider with a hire bike pays for it on top. */
+function sharesOf(total: number, riders: { bikeHire: { amount: number; status: string } | null }[]): number[] {
+    const bikes = riders.map(r => (r.bikeHire?.status === 'PENDING' ? Math.round(r.bikeHire.amount) : 0));
+    return splitEvenly(total - bikes.reduce((a, b) => a + b, 0), riders.length).map((share, i) => share + bikes[i]);
+}
+
+/**
+ * What a payment recorded by hand for this rider has to cover: their own share in a team paying
+ * rider by rider, else the whole entry. Null when nothing is due or the entry cannot be priced yet.
+ * Changes nothing: a team is only fixed, and a draft's new price only saved, by paying.
+ */
+export async function dueFor(entry: RegistrationGroup, riderId: string): Promise<{ amountKes: number; share: boolean } | null> {
+    if (entry.status !== 'UNPAID') return null;
+    const riders = await prisma.registration.findMany({ where: { registrationGroupId: entry.id, status: { not: 'CANCELLED' } }, orderBy: ordered, include: { bikeHire: true } });
+    const at = riders.findIndex(r => r.id === riderId);
+    if (at < 0 || riders[at].status !== 'UNPAID') return null;
+    const share = isSplit(entry);
+    let amountKes: number | null | undefined;
+    if (entry.splitStartedAt) {
+        amountKes = share ? riders[at].amountKes : riders.reduce((sum, r) => sum + (r.status === 'UNPAID' ? r.amountKes ?? 0 : 0), 0);
+    } else {
+        const total = entry.draftKey ? (await priceDraft(entry, riders, await eventForYear(entry.eventYear))).pricing?.totalAmount : amountDue(entry);
+        amountKes = total == null ? null : share ? sharesOf(total, riders)[at] : Math.round(total);
+    }
+    return amountKes ? { amountKes, share } : null;
+}
 
 /**
  * Fixes the team and shares the price out (once). Refuses an entry that is not a team paying
@@ -55,9 +83,8 @@ export async function fixTeam(stored: RegistrationGroup): Promise<RegistrationGr
             throw new DraftError(409, 'PAYMENT_IN_PROGRESS', 'A payment for the whole team is in progress.');
         }
         const riders = await tx.registration.findMany({ where: { registrationGroupId: entry.id, status: { not: 'CANCELLED' } }, orderBy: ordered, select: { id: true, bikeHire: { select: { amount: true, status: true } } } });
-        const bikes = riders.map(r => (r.bikeHire?.status === 'PENDING' ? Math.round(r.bikeHire.amount) : 0));
-        const shares = splitEvenly(total - bikes.reduce((a, b) => a + b, 0), riders.length);
-        for (const [i, r] of riders.entries()) await tx.registration.update({ where: { id: r.id }, data: { amountKes: shares[i] + bikes[i] } });
+        const shares = sharesOf(total, riders);
+        for (const [i, r] of riders.entries()) await tx.registration.update({ where: { id: r.id }, data: { amountKes: shares[i] } });
         // Members still to join are not on the team any more; the captain can start another draft.
         await tx.teamInvite.updateMany({ where: { entryId: entry.id, status: 'PENDING' }, data: { status: 'REVOKED' } });
         return tx.registrationGroup.update({ where: { id: entry.id }, data: { splitStartedAt: new Date(), draftKey: null } });

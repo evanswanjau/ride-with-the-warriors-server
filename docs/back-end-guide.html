@@ -258,7 +258,7 @@ const API=[
 ["Admin: riders and entries", "GET", "/api/v1/admin/registrations/options", "viewer", "How many riders each filter would show.", ""],
 ["Admin: riders and entries", "GET", "/api/v1/admin/registrations/stats/summary", "viewer", "Totals.", ""],
 ["Admin: riders and entries", "GET", "/api/v1/admin/registrations/military", "viewer", "Military entries.", ""],
-["Admin: riders and entries", "GET", "/api/v1/admin/registrations/:id", "viewer", "One rider with everyone in the entry, payments, bike and check-in.", ""],
+["Admin: riders and entries", "GET", "/api/v1/admin/registrations/:id", "viewer", "One rider with everyone in the entry, payments, bike and check-in. entry.due is what a payment recorded by hand has to cover: the whole entry, or the rider's own share when share is true.", ""],
 ["Admin: riders and entries", "GET", "/api/v1/admin/registrations/:id/history", "viewer", "What was changed, when and by whom.", ""],
 ["Admin: riders and entries", "PATCH", "/api/v1/admin/registrations/:id", "admin", "Changes the status. \"Not paid\" is refused when real money came in.", "{\"status\":\"PAID\",\"reason\":\"Paid in cash\"}"],
 ["Admin: riders and entries", "PATCH", "/api/v1/admin/registrations/:id/details", "admin", "Corrects details. applyCategory also gives the right category and bib.", "{\"dob\":\"2014-05-01\",\"applyCategory\":true,\"reason\":\"Typed wrong\"}"],

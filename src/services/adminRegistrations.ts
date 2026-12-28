@@ -16,7 +16,7 @@ import { RegistrationActionError } from './registrations/actionError.js';
 import { priceDraft } from './registrations/draftPricing.js';
 import { withDraftById } from './registrations/drafts.js';
 import { settleRiderPaid } from './registrations/settlement.js';
-import { fixTeam, isSplit } from './registrations/splitPayment.js';
+import { dueFor, fixTeam, isSplit } from './registrations/splitPayment.js';
 import { eventForYear } from './events.js';
 import { recordHandPayment } from './moneyTools.js';
 import { assignBibsIn, lockBibs, LOCKED_TX } from './numbering.js';
@@ -207,7 +207,7 @@ export async function riderWithEntry(id: string) {
     if (!rider) throw notFound();
     const { registrationGroup: entry, bikeHire, ...registration } = rider;
     const entryId = rider.registrationGroupId;
-    const [riders, payments, checkIn] = await Promise.all([
+    const [riders, payments, checkIn, due] = await Promise.all([
         entryId ? entryRiders(entryId) : [rider],
         prisma.payment.findMany({
             where: entryId ? { registrationGroupId: entryId } : { registrationId: id },
@@ -218,6 +218,7 @@ export async function riderWithEntry(id: string) {
             },
         }),
         prisma.riderCheckIn.findFirst({ where: { registrationId: id }, select: { bibGivenAt: true, tshirtGivenAt: true, bikeGivenAt: true } }),
+        entry ? dueFor(entry, id) : null,
     ]);
     const sum = (rows: { amountKes: number | null }[]) => rows.reduce((n, r) => n + (r.amountKes ?? 0), 0);
     const received = payments.filter(p => p.state === 'PAID');
@@ -227,6 +228,8 @@ export async function riderWithEntry(id: string) {
             id: entryId, type: entry?.type ?? rider.type, teamName: entry?.teamName ?? null,
             // Payments received, or the amounts of riders confirmed by hand when that is more.
             paidKes: Math.max(sum(received), sum(riders.filter(r => r.status === 'PAID' || r.status === 'CONFIRMED'))),
+            // What a payment recorded for this rider has to cover; `share`: only their own part of a team.
+            due,
             riders: riders.map(r => ({ id: r.id, firstName: r.firstName, lastName: r.lastName, status: r.status, isCaptain: r.isCaptain, category: r.category })),
         },
         // Every payment and try of the entry, newest first. `riderId`: who it is for, when it is not the whole entry.
