@@ -3,7 +3,7 @@ import { bibSiteUrl, PUBLIC_SITE_URL, websiteUrl } from '../../utils/siteUrl.js'
 
 describe('Public website address', () => {
     it('falls back to the public address; the settings override it', () => {
-        expect(PUBLIC_SITE_URL).toBe('https://airbornefraternity.com/ride-with-the-warriors');
+        expect(PUBLIC_SITE_URL).toBe('https://airbornefraternity.org/ride-with-the-warriors');
         expect(bibSiteUrl({})).toBe(PUBLIC_SITE_URL);
         expect(websiteUrl({})).toBe(PUBLIC_SITE_URL);
         expect(bibSiteUrl({ WEBSITE_URL: 'https://test.example' })).toBe('https://test.example');
