@@ -199,6 +199,10 @@ describe.skipIf(!hasDb)('Money hidden, desks kept small', () => {
         expect(await search('unpaid amhara')).toEqual([{ id: UNPAID, firstName: 'Unpaid', lastName: 'Amhara', bibNumber: null, teamName: 'Team AMH-single', status: 'UNPAID', due: { amountKes: AMOUNT, share: false }, bike: null }]);
         expect(await search('AMH3')).toMatchObject([{ id: BIKER, due: null, bike: { id: bike.id, amountKes: AMOUNT } }]);
         expect(await search('a')).toEqual([]);
+        // Only ten are shown, so whoever still has to pay comes first.
+        const statuses = (await search('amhara')).map((r: { status: string }) => r.status);
+        expect(new Set(statuses).size).toBeGreaterThan(1);
+        expect(statuses[0]).toBe('UNPAID');
         expect((await get(`/registrations/${UNPAID}`, headers)).status).toBe(403);
         expect((await request.post(`${API}/registrations/${PAID}/refund-notes`).set(headers).send({ note: 'Asked at the office' })).status).toBe(201);
         await prisma.refundNote.deleteMany({ where: { note: 'Asked at the office' } });
