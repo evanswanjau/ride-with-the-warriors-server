@@ -32,11 +32,12 @@ export async function missingForPayment(entry: RegistrationGroup, event: EventRo
 
 /**
  * A saved draft is re-priced before it is paid or confirmed, so a price stored under older
- * rules is never trusted. Refused while a prompt is out.
+ * rules is never trusted. Refused while a prompt is out, and while a rider's report of money is
+ * open, unless an admin records that money (`byHand`).
  */
-export async function freshDraft(entry: RegistrationGroup, event: EventRow): Promise<RegistrationGroup> {
+export async function freshDraft(entry: RegistrationGroup, event: EventRow, byHand = false): Promise<RegistrationGroup> {
     if (!entry.draftKey || entry.status !== 'UNPAID') return entry;
-    await withDraftById(entry.id, event, async () => undefined);
+    await withDraftById(entry.id, event, async () => undefined, byHand);
     return prisma.registrationGroup.findUniqueOrThrow({ where: { id: entry.id } });
 }
 

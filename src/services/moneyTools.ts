@@ -46,7 +46,7 @@ async function targetOf(item: PaidItem): Promise<PaymentTarget> {
                 return { purpose: 'REGISTRATION', entryId: entry.id, registrationId: rider.id, riderShare: true };
             }
             const event = await eventForYear(entry.eventYear);
-            const missing = await missingForPayment(await freshDraft(entry, event), event);
+            const missing = await missingForPayment(await freshDraft(entry, event, true), event);
             if (missing.length) throw new MoneyError(409, 'ENTRY_INCOMPLETE', `This entry is not complete yet. ${missing[0].message}`);
         }
         return { purpose: 'REGISTRATION', entryId: entry.id, registrationId: rider.id };

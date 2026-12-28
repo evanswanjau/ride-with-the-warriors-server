@@ -10,7 +10,7 @@ import { prisma } from '../../storage/prisma.js';
 import { AREAS } from '../../services/adminAreas.js';
 import { adminWith, removeTestAdmins } from './adminHelpers.js';
 import { bike, cleanReports, donation, entry, raffle, report, team, type Item, type Session } from '../fixtures/paymentReports.js';
-import { login, PHONE, request } from '../fixtures/entryFlows.js';
+import { adult, enter, login, PHONE, request } from '../fixtures/entryFlows.js';
 
 describe.skipIf(!process.env.DATABASE_URL)('payment reports: deciding', () => {
     let s: Session;
@@ -74,12 +74,18 @@ describe.skipIf(!process.env.DATABASE_URL)('payment reports: deciding', () => {
     describe('approve', () => {
         const statusOf: Record<string, (item: Item) => Promise<unknown>> = {
             entry: async i => (await prisma.registrationGroup.findUniqueOrThrow({ where: { id: i.id } })).status,
+            draft: async i => (await prisma.registrationGroup.findUniqueOrThrow({ where: { id: i.id } })).status,
             raffle: async i => (await prisma.raffleTicket.findUniqueOrThrow({ where: { id: i.id } })).status,
             donation: async i => (await prisma.donation.findUniqueOrThrow({ where: { id: i.id } })).status,
             bike: async i => (await prisma.bikeHire.findUniqueOrThrow({ where: { id: i.id } })).status,
             share: async i => (await prisma.registration.findUniqueOrThrow({ where: { id: i.id } })).status,
         };
-        const make: Record<string, () => Promise<Item>> = { entry: () => entry(s), raffle: () => raffle(s), donation: () => donation({ accountId: s.accountId, phone: PHONE }), bike: () => bike(s), share: async () => (await team(s)).shares[0] };
+        /** Most entries are paid straight from the registration steps, still a saved draft. */
+        const draft = async (): Promise<Item> => {
+            const { body } = await enter(s.headers, { circuitId: 'recon', type: 'individual' }, [adult()]);
+            return { id: body.entryId, due: body.draft.pricing.totalAmount, body: { registrationId: body.registrationId } };
+        };
+        const make: Record<string, () => Promise<Item>> = { entry: () => entry(s), draft, raffle: () => raffle(s), donation: () => donation({ accountId: s.accountId, phone: PHONE }), bike: () => bike(s), share: async () => (await team(s)).shares[0] };
 
         it.each(Object.keys(make))('%s: paid, and confirmed once', async (kind) => {
             const item = await make[kind]();
@@ -101,6 +107,15 @@ describe.skipIf(!process.env.DATABASE_URL)('payment reports: deciding', () => {
             expect(await prisma.payment.count({ where: { status: 'PAID' } })).toBe(1);
             expect(await prisma.notification.count()).toBe(messages.length);
             expect(await list()).toEqual([]);
+        });
+
+        it('an admin may also use Record payment: the report then closes by itself', async () => {
+            const item = await draft();
+            await send(item);
+            const res = await request.post('/api/v1/admin/payments/match').set(admin).send({ ...item.body, mpesaCode: 'TLS4ABC123', amountKes: item.due, note: 'On the statement' });
+            expect(res.status).toBe(201);
+            expect(await list()).toEqual([]);
+            expect((await only()).status).toBe('CLOSED');
         });
 
         it('uses the code and amount the admin corrected; the report keeps what the rider typed', async () => {

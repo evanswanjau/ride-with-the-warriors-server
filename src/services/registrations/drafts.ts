@@ -41,9 +41,10 @@ export function findDraft(accountId: string, eventYear: number) {
 /**
  * Refuses changes to an entry that is paid, was just sent an M-Pesa prompt, or has money (or a
  * rider's report of money, services/paymentReports) waiting for an admin. An older prompt nobody answered does not hold it: should its answer still come,
- * the money is compared with the new price (services/paymentEffects.ts).
+ * the money is compared with the new price (services/paymentEffects.ts). `byHand`: an admin records
+ * money for it, which is how a report gets settled, so an open report does not stand in the way.
  */
-export async function assertEditable(tx: Tx, entry: Pick<RegistrationGroup, 'id' | 'status'>) {
+export async function assertEditable(tx: Tx, entry: Pick<RegistrationGroup, 'id' | 'status'>, byHand = false) {
     if (entry.status !== 'UNPAID') throw new DraftError(409, 'ALREADY_PAID', 'This entry is paid and can no longer be changed.');
     const money = await tx.payment.findMany({
         where: {
@@ -53,7 +54,7 @@ export async function assertEditable(tx: Tx, entry: Pick<RegistrationGroup, 'id'
         orderBy: { createdAt: 'desc' },
         select: { status: true, createdAt: true },
     });
-    if (money.some(p => p.status !== 'PENDING') || await hasOpenReport(tx, { registrationGroupId: entry.id })) throw new DraftError(409, 'PAYMENT_BEING_CHECKED', 'We are checking your payment, so the entry cannot be changed right now.');
+    if (money.some(p => p.status !== 'PENDING') || (!byHand && await hasOpenReport(tx, { registrationGroupId: entry.id }))) throw new DraftError(409, 'PAYMENT_BEING_CHECKED', 'We are checking your payment, so the entry cannot be changed right now.');
     if (money.length) throw new DraftError(409, 'PAYMENT_IN_PROGRESS', 'An M-Pesa prompt for this entry was just sent. Complete it on your phone, or wait two minutes to change the entry.', { retryAfterSeconds: inFlightFor(money[0].createdAt) });
 }
 
@@ -136,17 +137,17 @@ export function withDraft<T>(accountId: string, event: EventRow, change: (tx: Tx
     return lockedDraft(tx => tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "RegistrationGroup" WHERE "draftKey" = ${key} FOR UPDATE`, event, change);
 }
 
-/** withDraft for a draft known by its id (a team member joining the captain's draft). */
-export function withDraftById<T>(entryId: string, event: EventRow, change: (tx: Tx, entry: RegistrationGroup) => Promise<T>): Promise<{ entryId: string; result: T }> {
-    return lockedDraft(tx => tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "RegistrationGroup" WHERE "id" = ${entryId} AND "draftKey" IS NOT NULL FOR UPDATE`, event, change);
+/** withDraft for a draft known by its id (a team member joining the captain's draft). `byHand`: see assertEditable. */
+export function withDraftById<T>(entryId: string, event: EventRow, change: (tx: Tx, entry: RegistrationGroup) => Promise<T>, byHand = false): Promise<{ entryId: string; result: T }> {
+    return lockedDraft(tx => tx.$queryRaw<{ id: string }[]>`SELECT "id" FROM "RegistrationGroup" WHERE "id" = ${entryId} AND "draftKey" IS NOT NULL FOR UPDATE`, event, change, byHand);
 }
 
-async function lockedDraft<T>(lock: (tx: Tx) => Promise<{ id: string }[]>, event: EventRow, change: (tx: Tx, entry: RegistrationGroup) => Promise<T>) {
+async function lockedDraft<T>(lock: (tx: Tx) => Promise<{ id: string }[]>, event: EventRow, change: (tx: Tx, entry: RegistrationGroup) => Promise<T>, byHand = false) {
     return prisma.$transaction(async (tx) => {
         const locked = await lock(tx);
         if (locked.length === 0) throw new DraftError(404, 'NO_DRAFT', 'Start your entry first: choose a circuit and the entry type.');
         const entry = await tx.registrationGroup.findUniqueOrThrow({ where: { id: locked[0].id } });
-        await assertEditable(tx, entry);
+        await assertEditable(tx, entry, byHand);
         const result = await change(tx, entry);
         await refreshDraft(tx, entry.id, event);
         return { entryId: entry.id, result };
