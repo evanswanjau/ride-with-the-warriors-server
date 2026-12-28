@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import bcrypt from 'bcrypt';
 import { randomBytes } from 'crypto';
+import { areasOf } from '../../services/adminAreas.js';
 import { prisma } from '../../storage/prisma.js';
 import { requireAdmin, AuthenticatedRequest } from '../../middleware/auth.js';
 import { adminLoginLimiter } from '../../middleware/rateLimit.js';
@@ -54,7 +55,8 @@ authRouter.post('/login', adminLoginLimiter, async (req, res) => {
                 id: admin.id,
                 email: admin.email,
                 name: admin.name,
-                role: admin.role
+                role: admin.role,
+                areas: areasOf(admin),
             }
         });
     } catch (error) {

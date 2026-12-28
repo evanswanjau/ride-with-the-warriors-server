@@ -16,7 +16,8 @@
  */
 import { Router, type Response } from 'express';
 import { prisma } from '../../storage/prisma.js';
-import { requireAdmin, requireRole } from '../../middleware/auth.js';
+import { can } from '../../services/adminAreas.js';
+import { requireAdmin, requireRole, type AuthenticatedRequest } from '../../middleware/auth.js';
 import { currentEvent, yearParam } from '../../services/events.js';
 import { toCsv, type CsvValue } from '../../utils/csv.js';
 import { donationsForExport } from '../../services/adminDonations.js';
@@ -37,12 +38,13 @@ function send(res: Response, name: string, year: number | undefined, header: str
     res.send('\uFEFF' + toCsv(header, rows)); // BOM so Excel reads UTF-8
 }
 
-adminExportsRouter.get('/registrations.csv', async (req, res, next) => {
+adminExportsRouter.get('/registrations.csv', async (req: AuthenticatedRequest, res, next) => {
     try {
         const year = yearParam(req.query.year);
+        const money = can(req.admin, 'money');
         const regs = await prisma.registration.findMany({
             where: registrationWhere(req.query),
-            orderBy: req.query.sort ? registrationOrder(req.query) : [{ eventYear: 'desc' }, { createdAt: 'asc' }],
+            orderBy: req.query.sort && (money || req.query.sort !== 'amount') ? registrationOrder(req.query) : [{ eventYear: 'desc' }, { createdAt: 'asc' }],
             omit: { payload: true, pricing: true, classifications: true },
             include: { bikeHire: { select: { status: true } }, registrationGroup: { select: { legacyGroupId: true, type: true, circuitId: true, teamName: true } } },
         });
@@ -51,13 +53,13 @@ adminExportsRouter.get('/registrations.csv', async (req, res, next) => {
         send(res, 'registrations', year, [
             'id', 'eventYear', 'groupId', 'registrationGroupId', 'riderProfileId', 'type', 'circuit', 'category', 'status', 'bib',
             'firstName', 'lastName', 'gender', 'dob', 'idNumber', 'email', 'phone', 'tshirtSize', 'teamName', 'isCaptain',
-            'guardianName', 'emergencyContactName', 'emergencyPhone', 'isMilitary', 'totalAmount', 'bikeHire', 'mpesaCode', 'createdAt', 'cancelledAt',
+            'guardianName', 'emergencyContactName', 'emergencyPhone', 'isMilitary', ...(money ? ['totalAmount'] : []), 'bikeHire', ...(money ? ['mpesaCode'] : []), 'createdAt', 'cancelledAt',
             'service', 'rank', 'serviceNumber', 'unit',
         ], regs.map(r => [
             r.id, r.eventYear, r.registrationGroup ? entryCodeOf({ id: r.registrationGroupId!, legacyGroupId: r.registrationGroup.legacyGroupId }, r.id) : r.id,
             r.registrationGroupId, r.riderProfileId, r.registrationGroup?.type ?? '', r.registrationGroup?.circuitId ?? '', r.category, r.status, r.bibNumber,
             r.firstName, r.lastName, r.gender, r.dob, r.idNumber, r.email, r.phoneNumber, r.tshirtSize, r.registrationGroup?.teamName ?? '', r.isCaptain,
-            r.guardianName, r.emergencyContactName, r.emergencyPhone, r.isMilitary, r.amountKes ?? 0, r.bikeHire?.status ?? '', r.mpesaCode, r.createdAt, r.cancelledAt,
+            r.guardianName, r.emergencyContactName, r.emergencyPhone, r.isMilitary, ...(money ? [r.amountKes ?? 0] : []), r.bikeHire?.status ?? '', ...(money ? [r.mpesaCode] : []), r.createdAt, r.cancelledAt,
             r.service, r.rank, r.serviceNumber, r.unit,
         ]));
     } catch (err) {

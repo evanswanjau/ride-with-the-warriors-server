@@ -23,7 +23,7 @@ describe('Auth Middleware', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
-        mockReq = createMockRequest({ method: 'GET', baseUrl: '/api/v1/admin/registrations' });
+        mockReq = createMockRequest({ method: 'GET', baseUrl: '/api/v1/admin/registrations', path: '/' });
         mockRes = createMockResponse();
         mockNext = createMockNext();
     });
@@ -144,6 +144,7 @@ describe('Auth Middleware', () => {
                             email: true,
                             name: true,
                             role: true,
+                            areas: true,
                             disabledAt: true,
                         },
                     },

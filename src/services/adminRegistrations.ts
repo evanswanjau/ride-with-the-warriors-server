@@ -16,7 +16,7 @@ import { RegistrationActionError } from './registrations/actionError.js';
 import { priceDraft } from './registrations/draftPricing.js';
 import { withDraftById } from './registrations/drafts.js';
 import { settleRiderPaid } from './registrations/settlement.js';
-import { fixTeam, isSplit } from './registrations/splitPayment.js';
+import { dueFor, fixTeam, isSplit } from './registrations/splitPayment.js';
 import { eventForYear } from './events.js';
 import { recordHandPayment } from './moneyTools.js';
 import { assignBibsIn, lockBibs, LOCKED_TX } from './numbering.js';
@@ -207,7 +207,7 @@ export async function riderWithEntry(id: string) {
     if (!rider) throw notFound();
     const { registrationGroup: entry, bikeHire, ...registration } = rider;
     const entryId = rider.registrationGroupId;
-    const [riders, payments, checkIn] = await Promise.all([
+    const [riders, payments, checkIn, due] = await Promise.all([
         entryId ? entryRiders(entryId) : [rider],
         prisma.payment.findMany({
             where: entryId ? { registrationGroupId: entryId } : { registrationId: id },
@@ -218,6 +218,7 @@ export async function riderWithEntry(id: string) {
             },
         }),
         prisma.riderCheckIn.findFirst({ where: { registrationId: id }, select: { bibGivenAt: true, tshirtGivenAt: true, bikeGivenAt: true } }),
+        entry ? dueFor(entry, id) : null,
     ]);
     const sum = (rows: { amountKes: number | null }[]) => rows.reduce((n, r) => n + (r.amountKes ?? 0), 0);
     const received = payments.filter(p => p.state === 'PAID');
@@ -227,6 +228,8 @@ export async function riderWithEntry(id: string) {
             id: entryId, type: entry?.type ?? rider.type, teamName: entry?.teamName ?? null,
             // Payments received, or the amounts of riders confirmed by hand when that is more.
             paidKes: Math.max(sum(received), sum(riders.filter(r => r.status === 'PAID' || r.status === 'CONFIRMED'))),
+            // What a payment recorded for this rider has to cover; `share`: only their own part of a team.
+            due,
             riders: riders.map(r => ({ id: r.id, firstName: r.firstName, lastName: r.lastName, status: r.status, isCaptain: r.isCaptain, category: r.category })),
         },
         // Every payment and try of the entry, newest first. `riderId`: who it is for, when it is not the whole entry.
@@ -242,8 +245,19 @@ export async function riderWithEntry(id: string) {
     };
 }
 
-/** Refund notes and the audit trail for a rider's entry, newest first, for the detail drawer. */
-export async function registrationHistory(id: string) {
+/** What was done with money; the notes and reasons in these rows name amounts. */
+const MONEY_ACTIONS = ['refund-note', 'pay-share'];
+/** A status is set by hand because of money, and the reason says so ("paid 3,500 in cash"). */
+const STATUS_ACTIONS = ['registration:change-status', 'PATCH /api/v1/admin/registrations/:id'];
+
+/** A row without the amounts: the new price after a rider's edit, and the reason of a status set by hand. */
+function auditWithoutMoney<T extends { action: string; details: unknown }>(row: T): T {
+    const hidden = STATUS_ACTIONS.includes(row.action) ? ['requoted', 'reason'] : ['requoted'];
+    return { ...row, details: JSON.parse(JSON.stringify(row.details ?? null, (key, value) => (hidden.includes(key) ? undefined : value))) };
+}
+
+/** Refund notes and the audit trail for a rider's entry, newest first. `money`: with what was done with money. */
+export async function registrationHistory(id: string, money: boolean) {
     const rider = await getRider(id);
     if (!rider) throw notFound();
     const entryId = rider.registrationGroupId;
@@ -251,13 +265,13 @@ export async function registrationHistory(id: string) {
         ? (await prisma.registration.findMany({ where: { registrationGroupId: entryId }, select: { id: true } })).map(r => r.id)
         : [id];
     const [notes, audit] = await Promise.all([
-        entryId ? prisma.refundNote.findMany({ where: { registrationGroupId: entryId }, orderBy: { createdAt: 'desc' }, take: 50 }) : [],
+        entryId && money ? prisma.refundNote.findMany({ where: { registrationGroupId: entryId }, orderBy: { createdAt: 'desc' }, take: 50 }) : [],
         prisma.adminAuditLog.findMany({
-            where: { entityId: { in: [...riderIds, ...(entryId ? [entryId] : [])] } },
+            where: { entityId: { in: [...riderIds, ...(entryId ? [entryId] : [])] }, ...(money ? {} : { NOT: MONEY_ACTIONS.map(a => ({ action: { contains: a } })) }) },
             select: { id: true, createdAt: true, adminEmail: true, action: true, entityId: true, details: true },
             orderBy: { createdAt: 'desc' },
             take: 50,
         }),
     ]);
-    return { entryId, notes, audit };
+    return { entryId, notes, audit: money ? audit : audit.map(auditWithoutMoney) };
 }

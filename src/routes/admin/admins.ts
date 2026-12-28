@@ -12,6 +12,7 @@
  */
 import { Router, type NextFunction, type Response } from 'express';
 import { z } from 'zod';
+import { AREAS } from '../../services/adminAreas.js';
 import { requireAdmin, requireRole, type AuthenticatedRequest } from '../../middleware/auth.js';
 import { zodToApiError } from '../../validation/zodError.js';
 import { ADMIN_ROLES, AdminAccountError, inviteAdmin, listAdmins, resetPasswordOf, revokeInvite, updateAdmin } from '../../services/adminAccounts.js';
@@ -20,13 +21,16 @@ export const adminAdminsRouter = Router();
 adminAdminsRouter.use(requireAdmin, requireRole('super_admin'));
 
 const role = z.enum(ADMIN_ROLES as [string, ...string[]]).transform(r => r as (typeof ADMIN_ROLES)[number]);
+/** Listed once each, in the usual order. */
+const areas = z.array(z.enum(AREAS)).min(1, 'Tick at least one area').max(20).transform(v => AREAS.filter(a => v.includes(a)));
 const inviteSchema = z.object({
     email: z.string().trim().email('Enter a valid email address').max(200),
     name: z.string().trim().min(1, 'Enter their name').max(120),
     role,
+    areas: areas.optional(),
 }).strict();
-const updateSchema = z.object({ role: role.optional(), disabled: z.boolean().optional() }).strict()
-    .refine(v => v.role !== undefined || v.disabled !== undefined, 'Nothing to change');
+const updateSchema = z.object({ role: role.optional(), areas: areas.optional(), disabled: z.boolean().optional() }).strict()
+    .refine(v => v.role !== undefined || v.areas !== undefined || v.disabled !== undefined, 'Nothing to change');
 
 /** Sends AdminAccountError as its own status; anything else goes to the error handler. */
 function fail(res: Response, next: NextFunction, err: unknown) {

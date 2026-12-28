@@ -6,9 +6,9 @@ import { requireAdmin, type AuthenticatedRequest } from '../../middleware/auth.j
 import { reconcilePayments, unresolvedExpired } from '../../services/reconciliation.js';
 import { resolveFlaggedPayment } from '../../services/payments.js';
 import { MoneyError, recordHandPayment, resolveProblem, resolveUnmatched, unmatchedMoney } from '../../services/moneyTools.js';
-import { yearParam } from '../../services/events.js';
+import { currentEvent, yearParam } from '../../services/events.js';
 import { pageOf } from '../../services/adminFilters.js';
-import { paymentList, paymentYearWhere } from '../../services/adminPayments.js';
+import { paymentList, paymentYearWhere, ridersToPay } from '../../services/adminPayments.js';
 
 export const adminPaymentsRouter = Router();
 
@@ -22,6 +22,16 @@ adminPaymentsRouter.get('/', requireAdmin, async (req, res) => {
     } catch (error) {
         console.error('[Admin Payments] Fetch error:', error);
         res.status(500).json({ error: { code: 'INTERNAL', message: 'Failed to fetch payments' } });
+    }
+});
+
+// Finds a rider to record money or a refund note for, without opening Registrations.
+adminPaymentsRouter.get('/riders', requireAdmin, async (req, res, next) => {
+    try {
+        const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+        res.json({ riders: q.length < 2 ? [] : await ridersToPay(q, yearParam(req.query.year) ?? (await currentEvent()).year) });
+    } catch (err) {
+        next(err);
     }
 });
 

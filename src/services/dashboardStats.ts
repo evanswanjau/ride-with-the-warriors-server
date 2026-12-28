@@ -195,7 +195,8 @@ export interface LatestItem {
 }
 
 /** The newest entries and received payments together, newest first. A team or family is one line. */
-export function latestActivity(year: number | undefined, take = 24) {
+export function latestActivity(year: number | undefined, take: number, shows: { entries: boolean; payments: boolean }) {
+    const only = (shown: boolean) => (shown ? Prisma.empty : Prisma.sql`AND FALSE`);
     return prisma.$queryRaw<LatestItem[]>`
         (SELECT 'ENTRY' AS kind, COALESCE(g."teamName", r."firstName" || ' ' || r."lastName") AS name,
                 r.riders, c."title" AS circuit, NULL::int AS amount, NULL AS purpose, r."id" AS "registrationId",
@@ -206,7 +207,7 @@ export function latestActivity(year: number | undefined, take = 24) {
              FROM "Registration" x WHERE x."registrationGroupId" = g."id" ORDER BY x."position" LIMIT 1
          ) r ON TRUE
          LEFT JOIN "EventCircuit" c ON c."id" = g."eventCircuitId"
-         WHERE TRUE ${yearSql(year, Prisma.sql`g."eventYear"`)}
+         WHERE TRUE ${only(shows.entries)} ${yearSql(year, Prisma.sql`g."eventYear"`)}
          ORDER BY g."createdAt" DESC LIMIT ${take})
         UNION ALL
         (SELECT 'PAYMENT', COALESCE(pyg."teamName", r."firstName" || ' ' || r."lastName", pyd."name", k.name),
@@ -220,7 +221,7 @@ export function latestActivity(year: number | undefined, take = 24) {
              SELECT t."firstName" || ' ' || t."lastName" AS name
              FROM "PaymentRaffleTicket" j JOIN "RaffleTicket" t ON t."id" = j."raffleTicketId" WHERE j."paymentId" = p."id" LIMIT 1
          ) k ON TRUE
-         WHERE p."state" = 'PAID' ${yearSql(year, PAYMENT_YEAR)}
+         WHERE p."state" = 'PAID' ${only(shows.payments)} ${yearSql(year, PAYMENT_YEAR)}
          ORDER BY p."createdAt" DESC LIMIT ${take})
         ORDER BY at DESC, kind DESC LIMIT ${take}`;
 }

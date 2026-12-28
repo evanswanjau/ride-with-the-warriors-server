@@ -6,6 +6,8 @@ import type { PaymentState, Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
 import { createdWhere, known, listOf, phoneStarts, searchTerms, type ListQuery } from './adminFilters.js';
 import { yearParam } from './events.js';
+import { registrationOrder, registrationWhere } from './registrations/adminList.js';
+import { dueFor } from './registrations/splitPayment.js';
 import { refundedKes } from './moneyTools.js';
 import { paymentProblems, plainReason, PROBLEM_KINDS, type ProblemKind } from './paymentProblems.js';
 
@@ -174,4 +176,23 @@ export async function paymentList(q: ListQuery, skip: number, take: number) {
 export async function paymentsForExport(q: ListQuery) {
     const { base, tab, purpose } = await readQuery(q);
     return describe(await prisma.payment.findMany({ ...ROW, where: { AND: [...base, tab, purpose] }, orderBy: { createdAt: 'asc' } }));
+}
+
+const FOUND = 10;
+
+/** Riders by the search of the Registrations list, with what is still to be paid for each: the entry (or their share) and a hire bike booked on its own. */
+export async function ridersToPay(search: string, year: number) {
+    const riders = await prisma.registration.findMany({
+        where: { AND: [registrationWhere({ search, year, withoutId: true })] },
+        // UNPAID is the first status and CANCELLED the last: who still has to pay is among the ones shown.
+        orderBy: [{ status: 'asc' }, ...registrationOrder({ sort: 'name' })], take: FOUND,
+        select: { id: true, firstName: true, lastName: true, bibNumber: true, teamName: true, status: true, registrationGroup: true, bikeHire: { select: { id: true, status: true, amount: true } } },
+    });
+    return Promise.all(riders.map(async ({ registrationGroup: entry, bikeHire, ...r }) => ({
+        ...r,
+        teamName: entry?.teamName ?? r.teamName,
+        due: entry ? await dueFor(entry, r.id) : null,
+        // With an unpaid entry the bike is part of what is due.
+        bike: bikeHire?.status === 'PENDING' && !['UNPAID', 'CANCELLED'].includes(r.status) ? { id: bikeHire.id, amountKes: Math.round(bikeHire.amount) } : null,
+    })));
 }

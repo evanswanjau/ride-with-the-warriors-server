@@ -29,7 +29,7 @@ const FIELDS: Record<CheckInItem, { at: 'bibGivenAt' | 'tshirtGivenAt' | 'bikeGi
 
 const riderSelect = {
     id: true, registrationGroupId: true, eventYear: true, bibNumber: true, firstName: true, lastName: true, phoneNumber: true, circuitId: true, category: true,
-    teamName: true, tshirtSize: true, status: true,
+    teamName: true, tshirtSize: true, status: true, idNumber: true,
     bikeHire: { select: { status: true, bikeType: true } },
 } as const;
 
@@ -62,8 +62,11 @@ export function searchWhere(query: string, eventYear: number): Prisma.Registrati
     return { ...paid, OR: or };
 }
 
+/** What each desk needs to see: the kits' desk checks who it is, the bikes' desk only sees the bike. */
+export interface DeskSees { kits: boolean; bikes: boolean; phone: boolean }
+
 /** The first SEARCH_LIMIT riders that match, and how many match in all. */
-export async function searchRiders(query: string, eventYear: number) {
+export async function searchRiders(query: string, eventYear: number, sees: DeskSees) {
     const where = searchWhere(query, eventYear);
     if (!where) return { riders: [], total: 0 };
     const [riders, total] = await Promise.all([
@@ -72,7 +75,13 @@ export async function searchRiders(query: string, eventYear: number) {
     ]);
     const marks = await prisma.riderCheckIn.findMany({ where: { registrationId: { in: riders.map(r => r.id) } } });
     const byRider = new Map(marks.map(m => [m.registrationId, m]));
-    return { riders: riders.map(({ registrationGroupId, ...r }) => ({ ...r, entryId: registrationGroupId, checkIn: byRider.get(r.id) ?? null })), total };
+    return { riders: riders.map(({ registrationGroupId, idNumber, tshirtSize, phoneNumber, bikeHire, ...r }) => ({
+        ...r,
+        ...(sees.kits ? { idNumber, tshirtSize } : {}),
+        ...(sees.phone ? { phoneNumber } : {}),
+        ...(sees.bikes ? { bikeHire } : {}),
+        entryId: registrationGroupId, checkIn: byRider.get(r.id) ?? null,
+    })), total };
 }
 
 /** Marks one item as handed out (given = true) or takes the mark back. Returns the rider's marks. */
@@ -105,6 +114,16 @@ async function alreadyGiven(at: Date | null, by: string | null) {
     const admin = by ? await prisma.admin.findUnique({ where: { email: by }, select: { name: true } }) : null;
     const time = at?.toLocaleTimeString('en-KE', { timeZone: 'Africa/Nairobi', hour: 'numeric', minute: '2-digit' });
     return new CheckInError(409, 'ALREADY_GIVEN', `Already given at ${time} by ${admin?.name || by}.`, { at, by });
+}
+
+/** Everyone of an entry who has a place, to name them before the whole team gets an item. */
+export async function entryAtDesk(entryId: string) {
+    const riders = await prisma.registration.findMany({
+        where: { registrationGroupId: entryId, status: { in: PAID_STATUSES } },
+        select: { id: true, firstName: true, lastName: true, bibNumber: true, tshirtSize: true }, orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { bibNumber: 'asc' }, { id: 'asc' }],
+    });
+    const marks = new Map((await prisma.riderCheckIn.findMany({ where: { registrationId: { in: riders.map(r => r.id) } } })).map(m => [m.registrationId, m]));
+    return riders.map(r => ({ ...r, checkIn: marks.get(r.id) ?? null }));
 }
 
 /** Gives one item to every paid rider of an entry who does not have it yet (a team at the desk). */

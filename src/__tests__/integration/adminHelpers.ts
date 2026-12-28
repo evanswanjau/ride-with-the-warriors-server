@@ -1,14 +1,17 @@
 /** Admins with a live session, for admin route tests. Emails end in @test.local so cleanup can find them. */
 import bcrypt from 'bcrypt';
 import { randomBytes, randomUUID } from 'crypto';
+import { AREAS, type Area } from '../../services/adminAreas.js';
 import { prisma } from '../../storage/prisma.js';
 
-export async function adminWith(role: string) {
+/** Every area unless the test says which. */
+export async function adminWith(role: string, areas: readonly Area[] = AREAS) {
     const admin = await prisma.admin.create({
         data: {
             email: `${role}-${randomUUID().slice(0, 8)}@test.local`,
             name: `${role} tester`,
             role,
+            areas: [...areas],
             passwordHash: await bcrypt.hash('x-Password-1', 4),
         },
     });

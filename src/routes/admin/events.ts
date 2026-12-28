@@ -8,7 +8,7 @@
  *   POST   /api/v1/admin/events/:year/:what/open        what = registration | raffle | feedback; opens it now
  *   POST   /api/v1/admin/events/:year/:what/close       closes it now
  *
- * Reading needs any admin role; every change needs super_admin.
+ * Changes need the Events and pricing area (middleware/adminAccess.ts).
  * Only the current event (services/events.ts pickCurrent) can open registration or the raffle: new entries always go to it.
  * Feedback can be opened for any year (it follows a ride that is over).
  * Every change is written to the admin audit log by auditAdminChanges.
@@ -16,7 +16,8 @@
 import { Router, type Response } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../storage/prisma.js';
-import { requireAdmin, requireRole } from '../../middleware/auth.js';
+import { can } from '../../services/adminAreas.js';
+import { requireAdmin, type AuthenticatedRequest } from '../../middleware/auth.js';
 import { zodToApiError } from '../../validation/zodError.js';
 import { currentEvent, pickCurrent, publicEvent, raffleOpen, registrationOpen, type EventRow } from '../../services/events.js';
 import { readiness } from '../../services/readiness.js';
@@ -85,7 +86,7 @@ const NO_DATE = { error: { code: 'NO_DATE', message: 'Set the ride date first. A
 const notFound = (res: Response, year: number) =>
     res.status(404).json({ error: { code: 'NOT_FOUND', message: `There is no ${year} event.` } });
 
-adminEventsRouter.get('/', async (_req, res, next) => {
+adminEventsRouter.get('/', async (req: AuthenticatedRequest, res, next) => {
     try {
         const [events, counts] = await Promise.all([
             prisma.event.findMany({ orderBy: { year: 'desc' } }),
@@ -93,13 +94,18 @@ adminEventsRouter.get('/', async (_req, res, next) => {
         ]);
         const countByYear = new Map(counts.map(c => [c.eventYear, c._count]));
         const current = pickCurrent(events);
+        // The year menu is on every page; dates, prices and limits are for who sets them.
+        if (!can(req.admin, 'events')) {
+            const limit = can(req.admin, 'registrations');
+            return res.json({ events: events.map(e => ({ year: e.year, name: e.name, date: publicEvent(e).date, current: e === current, ...(limit ? { riderCap: e.riderCap } : {}) })) });
+        }
         res.json({ events: events.map(e => adminView(e, countByYear.get(e.year) ?? 0, e === current)) });
     } catch (err) {
         next(err);
     }
 });
 
-adminEventsRouter.post('/', requireRole('super_admin'), async (req, res, next) => {
+adminEventsRouter.post('/', async (req, res, next) => {
     try {
         const parsed = createSchema.safeParse(req.body ?? {});
         if (!parsed.success) return res.status(400).json(zodToApiError(parsed.error));
@@ -150,7 +156,7 @@ adminEventsRouter.get('/:year/readiness', async (req, res, next) => {
     }
 });
 
-adminEventsRouter.patch('/:year', requireRole('super_admin'), async (req, res, next) => {
+adminEventsRouter.patch('/:year', async (req, res, next) => {
     try {
         const year = yearSchema.safeParse(req.params.year);
         if (!year.success) return res.status(400).json(zodToApiError(year.error));
@@ -168,7 +174,7 @@ adminEventsRouter.patch('/:year', requireRole('super_admin'), async (req, res, n
     }
 });
 
-adminEventsRouter.post('/:year/:what/:action', requireRole('super_admin'), async (req, res, next) => {
+adminEventsRouter.post('/:year/:what/:action', async (req, res, next) => {
     try {
         const year = yearSchema.safeParse(req.params.year);
         const what = req.params.what;

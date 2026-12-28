@@ -8,6 +8,7 @@ const mockAdmin = vi.hoisted(() => ({
     email: 'admin@example.com',
     name: 'Test Admin',
     role: 'admin',
+    areas: ['registrations', 'money'],
     passwordHash: '$2b$10$test-hash',
 }));
 

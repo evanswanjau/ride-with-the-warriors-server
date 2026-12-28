@@ -25,8 +25,8 @@ describe.skipIf(!hasDb)('Admin events: who can change them', () => {
     beforeEach(cleanup);
     afterAll(cleanup);
 
-    it('admins and viewers can read events but not change them', async () => {
-        const { headers: admin } = await adminWith('admin');
+    it('without the Events and pricing area, or only looking, events cannot be changed', async () => {
+        const { headers: admin } = await adminWith('admin', ['registrations', 'money', 'messages']);
         const { headers: viewer } = await adminWith('viewer');
 
         expect((await request.get('/api/v1/admin/events').set(viewer)).status).toBe(200);

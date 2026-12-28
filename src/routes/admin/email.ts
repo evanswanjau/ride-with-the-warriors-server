@@ -1,6 +1,8 @@
 import { randomUUID } from 'crypto';
 import { Router } from 'express';
-import { requireAdmin, requireRole } from '../../middleware/auth.js';
+import { requireAdmin, requireRole, type AuthenticatedRequest } from '../../middleware/auth.js';
+import { can } from '../../services/adminAreas.js';
+import { maskEmail, maskPhone } from '../../utils/masking.js';
 import { prisma } from '../../storage/prisma.js';
 import { verifyEmailConnection, sendEmail } from '../../services/emailService.js';
 import { getTemplatePreview } from '../../services/emailTemplates.js';
@@ -114,7 +116,7 @@ emailRouter.get('/logs/:registrationId', async (req, res) => {
 });
 
 // ── Force-resend confirmation to a single registration (bypasses dedup guard) ──
-emailRouter.post('/resend/:registrationId', async (req, res) => {
+emailRouter.post('/resend/:registrationId', async (req: AuthenticatedRequest, res) => {
     try {
         const { registrationId } = req.params;
 
@@ -162,7 +164,7 @@ emailRouter.post('/resend/:registrationId', async (req, res) => {
         res.json({
             ok: sent,
             registrationId,
-            email: registration.email,
+            email: can(req.admin, 'registrations') ? registration.email : maskEmail(registration.email ?? ''),
             name: `${registration.firstName} ${registration.lastName}`,
             message: sent ? 'Confirmation email sent successfully' : 'Failed to send email'
         });
@@ -177,24 +179,24 @@ emailRouter.post('/resend/:registrationId', async (req, res) => {
 // ── Communications page: who gets it, the preview, and the real send (services/bulkMessages.ts) ──
 
 /** The request in one shape, or what is wrong with it. */
-function bulkRequest(body: Record<string, unknown> = {}): BulkRequest | string {
-    const { mode, targetEntity, message, subject, filters } = body;
+function bulkRequest({ body = {}, admin }: AuthenticatedRequest): BulkRequest | string {
+    const { mode, targetEntity, message, subject, filters } = body as Record<string, unknown>;
     if (!MODES.includes(mode as Mode)) return 'Choose SMS, email or both';
     if (!GROUPS.includes(targetEntity as Group)) return 'Choose who gets the message';
     return {
         ...body,
         mode: mode as Mode,
         targetEntity: targetEntity as Group,
-        filters: filters && typeof filters === 'object' ? (filters as BulkRequest['filters']) : undefined,
+        filters: filters && typeof filters === 'object' ? { ...(filters as BulkRequest['filters']), withoutId: !can(admin, 'registrations') } : undefined,
         message: typeof message === 'string' ? message.trim() : '',
         subject: typeof subject === 'string' ? subject.trim() : '',
     };
 }
 
 // How many people the choice reaches. Takes the same body as bulk-send; the message may be only its {names}.
-emailRouter.post('/recipients', requireRole('super_admin'), async (req, res, next) => {
+emailRouter.post('/recipients', async (req: AuthenticatedRequest, res, next) => {
     try {
-        const request = bulkRequest(req.body);
+        const request = bulkRequest(req);
         if (typeof request === 'string') return res.status(400).json({ ok: false, error: request });
         res.json({ ok: true, ...(await planMessage(request)).numbers });
     } catch (error) {
@@ -207,22 +209,24 @@ emailRouter.post('/recipients', requireRole('super_admin'), async (req, res, nex
  * message) and `sendId`; the real send must bring both back, and is refused when the people or
  * the texts are no longer the ones that were previewed.
  */
-emailRouter.post('/bulk-send', requireRole('super_admin'), async (req, res, next) => {
+emailRouter.post('/bulk-send', async (req: AuthenticatedRequest, res, next) => {
     try {
-        const request = bulkRequest(req.body);
+        const request = bulkRequest(req);
         if (typeof request === 'string') return res.status(400).json({ ok: false, error: request });
         if (!request.message) return res.status(400).json({ ok: false, error: 'Write a message' });
         if (request.mode !== 'sms' && !request.subject) return res.status(400).json({ ok: false, error: 'Write a subject for the email' });
 
         const plan = await planMessage(request);
         if (req.body.testMode !== false) {
+            // Riders' contacts are only for someone who may open the riders.
+            const hide = !can(req.admin, 'registrations') && ['cyclist', 'opening'].includes(request.targetEntity);
             return res.json({
                 ok: true,
                 ...plan.numbers,
                 check: plan.check,
                 sendId: randomUUID(),
                 sampleRecipients: plan.receivers.slice(0, 5).map(r => ({
-                    id: r.person.id, name: r.person.name, phone: r.phone, email: r.email,
+                    id: r.person.id, name: r.person.name, phone: hide && r.phone ? maskPhone(r.phone) : r.phone, email: hide && r.email ? maskEmail(r.email) : r.email,
                     subject: r.email ? r.subject : null, compiledMessage: r.text,
                 })),
             });
