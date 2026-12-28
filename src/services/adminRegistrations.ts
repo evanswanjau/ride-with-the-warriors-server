@@ -114,7 +114,7 @@ export async function moveRider(id: string, targetRiderId: string) {
 
     const [from, to] = await Promise.all([
         prisma.registrationGroup.findUniqueOrThrow({ where: { id: fromEntryId }, include: { registrations: { select: { id: true } } } }),
-        prisma.registrationGroup.findUniqueOrThrow({ where: { id: toEntryId }, include: { registrations: { select: { id: true, position: true, groupId: true } }, eventCircuit: true } }),
+        prisma.registrationGroup.findUniqueOrThrow({ where: { id: toEntryId }, include: { registrations: { select: { id: true, position: true, groupId: true, status: true } }, eventCircuit: true } }),
     ]);
 
     const refuse = (code: string, message: string) => new RegistrationActionError(409, code, message);
@@ -132,7 +132,7 @@ export async function moveRider(id: string, targetRiderId: string) {
         throw refuse('MOVE_PAYER', 'The payment for the whole entry is on this rider, so they cannot be moved. Move the other riders instead.');
     }
     const max = to.eventCircuit?.teamMaxMembers;
-    if (to.entryType === 'TEAM' && max && to.registrations.length >= max) throw refuse('MOVE_FULL', `That team already has ${max} riders.`);
+    if (to.entryType === 'TEAM' && max && to.registrations.filter(r => r.status !== 'CANCELLED').length >= max) throw refuse('MOVE_FULL', `That team already has ${max} riders.`);
 
     const position = Math.max(-1, ...to.registrations.map(r => r.position ?? -1)) + 1;
     const moved = await prisma.$transaction(async (tx) => {
@@ -161,17 +161,44 @@ export async function addRefundNote(id: string, input: { note: string; amountKes
     if (!rider?.registrationGroupId) throw notFound();
     const entryId = rider.registrationGroupId;
     return prisma.$transaction(async (tx) => {
-        // The note says how much went back: money that waited for a decision is settled by it.
-        if (input.amountKes) {
-            await tx.payment.updateMany({
-                where: { registrationGroupId: entryId, problem: 'CANCELLED', problemResolvedAt: null },
-                data: { problemResolvedAt: new Date(), problemResolvedBy: admin.email, problemResolution: 'REFUNDED', problemNote: input.note },
-            });
-        }
-        return tx.refundNote.create({
+        const note = await tx.refundNote.create({
             data: { registrationGroupId: entryId, registrationId: id, note: input.note, amountKes: input.amountKes ?? null, adminId: admin.id, adminEmail: admin.email },
         });
+        if (input.amountKes) await settleByNotes(tx, entryId, id, input.note, admin.email);
+        return note;
     });
+}
+
+/**
+ * The refund notes say how much went back. Money of a cancelled entry that waits for a decision is
+ * settled once they cover it: a rider's own share or bike by the notes on that rider, a payment for
+ * the whole entry by the notes on any of its riders.
+ */
+async function settleByNotes(tx: Prisma.TransactionClient, entryId: string, riderId: string, note: string, by: string) {
+    await tx.$queryRaw`SELECT "id" FROM "RegistrationGroup" WHERE "id" = ${entryId} FOR UPDATE`;
+    const [notes, payments] = await Promise.all([
+        tx.refundNote.findMany({ where: { registrationGroupId: entryId, amountKes: { gt: 0 } }, select: { registrationId: true, amountKes: true } }),
+        tx.payment.findMany({ where: { registrationGroupId: entryId, problem: 'CANCELLED' }, orderBy: { createdAt: 'asc' } }),
+    ]);
+    const ownMoney = (p: (typeof payments)[number]) => p.riderShare || p.bikeHireId !== null;
+    // Settled by a note before (a refund recorded on the payment itself has refundedKes).
+    const byNote = (p: (typeof payments)[number]) => p.problemResolution === 'REFUNDED' && p.refundedKes === null;
+    const kes = (list: { amount: number }[]) => list.reduce((sum, p) => sum + Math.round(p.amount), 0);
+    const noted = (list: typeof notes) => list.reduce((sum, n) => sum + (n.amountKes ?? 0), 0);
+
+    const settled = payments.filter(byNote);
+    const settle = async (list: typeof payments, left: number) => {
+        for (const p of list) {
+            const amount = Math.round(p.amount);
+            if (p.problemResolvedAt || amount > left) continue;
+            left -= amount;
+            settled.push(p);
+            await tx.payment.update({ where: { id: p.id }, data: { problemResolvedAt: new Date(), problemResolvedBy: by, problemResolution: 'REFUNDED', problemNote: note } });
+        }
+    };
+    const own = payments.filter(p => p.registrationId === riderId && ownMoney(p));
+    await settle(own, noted(notes.filter(n => n.registrationId === riderId)) - kes(own.filter(byNote)));
+    await settle(payments.filter(p => !ownMoney(p)), noted(notes) - kes(settled));
 }
 
 /** One rider with their entry: everyone in it, what was received for it, and the rider's bike hire and check-in. */

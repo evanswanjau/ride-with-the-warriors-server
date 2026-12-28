@@ -1,4 +1,5 @@
 import { Router, type Response } from 'express';
+import { currentEvent } from '../../services/events.js';
 import { prisma } from '../../storage/prisma.js';
 import { z } from 'zod';
 import { requireAdmin, AuthenticatedRequest } from '../../middleware/auth.js';
@@ -236,13 +237,13 @@ adminRegistrationsRouter.post('/:id/refund-notes', requireAdmin, action(async (r
     res.status(201).json({ note });
 }));
 
-// Military entries (free when declared), read only: GET ?year=2027 (the newest event by default)
+// Military entries (free when declared), read only: GET ?year=2027 (the current event by default)
 // lists them with their riders (services/registrations/militaryEntries.ts).
 const militaryListSchema = z.object({ year: z.coerce.number().int().min(2000).max(2100).optional() });
 adminRegistrationsRouter.get('/military', requireAdmin, action(async (req, res) => {
     const q = militaryListSchema.safeParse({ year: req.query.year });
     if (!q.success) return invalid(res, q.error);
-    const year = q.data.year ?? (await prisma.event.findFirst({ orderBy: { year: 'desc' }, select: { year: true } }))?.year ?? new Date().getFullYear();
+    const year = q.data.year ?? (await currentEvent()).year;
     res.json({ year, ...await militaryEntries(year) });
 }));
 

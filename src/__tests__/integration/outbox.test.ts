@@ -176,7 +176,7 @@ describe.skipIf(!hasDb)('Notification outbox', () => {
 
         it('sends ten at a time and clears 100 in one run', async () => {
             let now = 0, most = 0;
-            registerDeliverer('SMS', async () => { most = Math.max(most, ++now); await new Promise(r => setTimeout(r, 20)); now--; });
+            registerDeliverer('SMS', async () => { most = Math.max(most, ++now); await new Promise(r => setTimeout(r, 100)); now--; });
             await prisma.notification.createMany({ data: Array.from({ length: 100 }, (_, i) => ({ channel: 'SMS', recipient: `2547${i}`, template: 't', payload: { message: 'x' }, dedupeKey: `n${i}` })) });
             expect((await processOutbox()).sent).toBe(100);
             expect(most).toBe(10);

@@ -280,11 +280,16 @@ function deliverWithin(row: Notification, timeoutMs: number | undefined, now: ()
     });
 }
 
+/** `expiresAt` has passed (see EnqueueInput). */
+function isTooLate(meta: unknown, now: Date): boolean {
+    const { expiresAt } = (meta ?? {}) as { expiresAt?: string };
+    return !!expiresAt && new Date(expiresAt) <= now;
+}
+
 /** Sends a row this worker has just claimed (PENDING -> SENDING) and records the outcome. */
 async function sendClaimed(row: Notification, now: () => Date, timeoutMs?: number): Promise<RowOutcome> {
     const attempts = row.attempts + 1;
-    const { expiresAt } = (row.meta ?? {}) as { expiresAt?: string };
-    if (expiresAt && new Date(expiresAt) <= now()) {
+    if (isTooLate(row.meta, now())) {
         await prisma.notification.update({ where: { id: row.id }, data: { status: 'FAILED', lastError: 'Too late to send' } });
         return 'failed';
     }
@@ -362,13 +367,25 @@ export async function retryNotification(id: string): Promise<boolean> {
     return count === 1;
 }
 
-/** Every FAILED message at once, e.g. after the SMS credit ran out. Returns how many. */
-export async function retryAllFailed(): Promise<number> {
-    const { count } = await prisma.notification.updateMany({
-        where: { status: 'FAILED', template: { not: IMMEDIATE_TEMPLATE } },
-        data: { status: 'PENDING', attempts: 0, nextAttemptAt: new Date(), lastError: null },
+/** How far back "retry all" goes: an older message would only confuse. */
+const RETRY_ALL_WITHIN_MS = 7 * 24 * 3600_000;
+
+/** Every FAILED message of the last week that is still worth sending, e.g. after the SMS credit ran out. Returns how many. */
+export async function retryAllFailed(now = new Date()): Promise<number> {
+    const failed = await prisma.notification.findMany({
+        where: { status: 'FAILED', template: { not: IMMEDIATE_TEMPLATE }, createdAt: { gt: new Date(now.getTime() - RETRY_ALL_WITHIN_MS) } },
+        select: { id: true, meta: true },
     });
-    return count;
+    const ids = failed.filter(n => !isTooLate(n.meta, now)).map(n => n.id);
+    let requeued = 0;
+    for (let i = 0; i < ids.length; i += 5000) {
+        const { count } = await prisma.notification.updateMany({
+            where: { id: { in: ids.slice(i, i + 5000) }, status: 'FAILED' },
+            data: { status: 'PENDING', attempts: 0, nextAttemptAt: now, lastError: null },
+        });
+        requeued += count;
+    }
+    return requeued;
 }
 
 /** Deletes SENT and SUPPRESSED rows older than KEEP_SENT_MS. FAILED rows are kept. */

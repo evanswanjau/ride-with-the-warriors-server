@@ -1,5 +1,7 @@
 # Back end fixes before the 2027 launch
 
+For a page to open in a browser, with every API, see `docs/back-end-guide.html`.
+
 What changed after the review of 28 December 2026, what the website and admin still have to use, and what to do when putting it live. The problem list is `docs/redesign-2027/BACKEND-REVIEW.md` in the project folder.
 
 ## How it works now
@@ -9,7 +11,7 @@ What changed after the review of 28 December 2026, what the website and admin st
 - **Money to sort out.** `Payment.problem` is `DUPLICATE`, `CANCELLED`, `NO_ITEM`, `SHORT` or `EXTRA`. M-Pesa answers for a reference we do not know are kept in `UnmatchedCallback`. Cash, bank and lost M-Pesa payments can be recorded.
 - **Timed jobs** (`services/jobs.ts`) run inside the server, on Kenyan time: unfinished payments every minute, reminders and cleaning daily. `Event.remindersOn` switches reminders off for an event.
 - **Reminders** go only to people of the current event. A payment reminder goes to whoever pays, every 3 days, at most 10 times.
-- **Messages.** Ten at a time, up to 300 a minute; messages to one person go before messages to everyone. A failed one is tried again for about a day.
+- **Messages.** Ten at a time, up to 300 a minute; messages to one person go before messages to everyone. A failed one is tried again for about a day; "retry failed" goes back one week and skips what is too late. A sent SMS means TextSMS took it: whether it arrived is not known yet (its delivery report call, `/api/services/getdlr/`, does not say in its documentation what it answers; `SmsLog.messageId` is kept for it).
 - **Limits.** Limits per internet address are wide, because many phones share one. What protects a person is counted per phone, email or account in the database: 8 login codes per 10 minutes, 5 guesses per code.
 - **Logs** never hold a whole phone number or email (`utils/logPrivacy.ts`).
 
@@ -37,8 +39,8 @@ Removed: `POST /registrations` (answers 410) and `POST /admin/email/send-confirm
 2. The server must connect as the owner of the tables; any other database user reads nothing.
 3. Set `DTB_AUTH_URL`, `DTB_STK_PUSH_URL`, `DTB_BUSINESS_SHORTCODE` and `DTB_ACCOUNT_NUMBER`; without them the server does not start. Ask DTB for the address that goes in `DTB_STATUS_URL`; without it, a payment whose answer never arrives has to be matched by hand.
 4. Set `WEBSITE_URL`, `SITE_URL` and `APP_URL`; links in messages and bib codes use them.
-5. Run one copy of the server only (PM2 `instances: 1`): the timed jobs and the per-address limits live in it. Give it time to finish on restart (`kill_timeout: 30000`).
-6. Set the event's date, rider limit and prices on the Events page, then look at its readiness list.
+5. Run one copy of the server only: the timed jobs and the per-address limits live in it. `deploy.sh` starts it from `ecosystem.config.cjs`. Before the first deploy, look at `pm2 list`: when the server runs there under another name, delete that one, or two copies will want the same port.
+6. Set the event's date, rider limit and prices on the Events page, then look at its readiness list. Registration does not open without a date and a rider limit.
 7. Keep two super admins.
 
 ## Speed

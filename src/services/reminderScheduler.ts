@@ -49,46 +49,49 @@ const RIDE_REMINDERS: RideReminder[] = [
 type Payer = { id: string; firstName: string; lastName: string; phone: string | null; email: string | null };
 type Due = { payer: Payer; amount: number; circuitId: string; what: string; key: string; link: () => Promise<string> };
 
-/** One SMS and one email asking for one payment. The link is only renewed when something is sent. */
-async function askToPay({ payer, amount, circuitId, what, key, link }: Due, mail: MailEvent) {
+/** One SMS and one email asking for one payment. Not sent more than a day late: by then it may be paid. The link is only renewed when something is sent. */
+async function askToPay({ payer, amount, circuitId, what, key, link }: Due, mail: MailEvent, expiresAt: Date) {
     if (!payer.phone && !payer.email) return;
     if ((await queuedKeys([`sms:${key}`, `email:${key}`])).size) return;
     const payUrl = await link();
     if (payer.phone) {
-        await smsService.sendSMS([payer.phone], `Hi ${payer.firstName}, ${what} for ${mail.name} is waiting for payment of ${kes(amount)}. Pay here: ${payUrl}`, { template: 'sms:payment-reminder', dedupeKey: `sms:${key}` });
+        await smsService.sendSMS([payer.phone], `Hi ${payer.firstName}, ${what} for ${mail.name} is waiting for payment of ${kes(amount)}. Pay here: ${payUrl}`, { template: 'sms:payment-reminder', dedupeKey: `sms:${key}`, expiresAt });
     }
     if (payer.email) {
         await sendEmail(payer.id, 'payment_reminder_periodic', {
             id: payer.id, firstName: payer.firstName, lastName: payer.lastName, email: payer.email, circuitId, totalAmount: amount, status: 'UNPAID',
-        }, { event: mail, payUrl, dedupeKey: `email:${key}` });
+        }, { event: mail, payUrl, dedupeKey: `email:${key}`, expiresAt });
     }
 }
 
-async function remindToPay(event: EventRow, mail: MailEvent, today: number) {
+async function remindToPay(event: EventRow, mail: MailEvent, today: number, now: Date) {
+    const expiresAt = new Date(now.getTime() + DAY_MS);
     // Full: nobody can pay, so nobody is asked to.
     if (await ridersLeft(event) === 0) return;
     const entries = await prisma.registrationGroup.findMany({
         where: {
             eventYear: event.year, status: 'UNPAID', registrations: { some: { status: 'UNPAID' } },
             // Money for it is on its way, or waits for an admin.
-            payments: { none: { bikeHireId: null, OR: [{ status: { in: ['PENDING', 'FLAGGED'] } }, { status: 'PAID', riderShare: false, problemResolvedAt: null }] } },
+            payments: { none: { bikeHireId: null, riderShare: false, OR: [{ status: { in: ['PENDING', 'FLAGGED'] } }, { status: 'PAID', problemResolvedAt: null }] } },
         },
         include: {
             account: { select: { firstName: true, lastName: true, phone: true, email: true } },
+            payments: { where: { riderShare: true, status: { in: ['PENDING', 'FLAGGED'] } }, select: { registrationId: true } },
             registrations: { where: { status: 'UNPAID' }, orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }], select: { id: true, firstName: true, lastName: true, phoneNumber: true, email: true, amountKes: true } },
         },
     });
-    for (const { account, registrations: riders, ...entry } of entries) {
+    for (const { account, payments: shares, registrations: riders, ...entry } of entries) {
         const n = reminderNumber(today - dayOf(entry.splitStartedAt ?? entry.createdAt));
         if (!n) continue;
         const { circuitId } = entry;
         if (entry.splitStartedAt) {
             for (const r of riders) {
-                if (!r.amountKes) continue;
+                // Their own share is being paid or checked; the rest of the team still hears.
+                if (!r.amountKes || shares.some(p => p.registrationId === r.id)) continue;
                 await askToPay({
                     payer: { ...r, phone: r.phoneNumber }, amount: r.amountKes, circuitId, what: `your share${entry.teamName ? ` of team ${entry.teamName}` : ''}`,
                     key: `payment-reminder:${r.id}:${n}`, link: () => makeShareLink(r.id),
-                }, mail);
+                }, mail, expiresAt);
             }
             continue;
         }
@@ -97,12 +100,13 @@ async function remindToPay(event: EventRow, mail: MailEvent, today: number) {
         if (isSplit(entry) || !amount || (await missingForPayment(entry, event)).length) continue;
         const first = riders[0];
         const payer = account?.phone || account?.email ? { ...account, id: first.id } : { ...first, phone: first.phoneNumber };
-        await askToPay({ payer, amount, circuitId, what: 'your entry', key: `payment-reminder:${entry.id}:${n}`, link: () => makePayLink(entry.id) }, mail);
+        await askToPay({ payer, amount, circuitId, what: 'your entry', key: `payment-reminder:${entry.id}:${n}`, link: () => makePayLink(entry.id) }, mail, expiresAt);
     }
 }
 
 async function remindRaffleBuyers(event: EventRow, mail: MailEvent, today: number, now: Date) {
     if (!raffleOpen(event, now)) return;
+    const expiresAt = new Date(now.getTime() + DAY_MS);
     const unpaid = await prisma.raffleTicket.findMany({ where: { eventYear: event.year, status: 'UNPAID', voidedAt: null }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
     const buyers = new Map<string, typeof unpaid>();
     for (const t of unpaid) {
@@ -119,10 +123,10 @@ async function remindRaffleBuyers(event: EventRow, mail: MailEvent, today: numbe
         const phone = tickets.find(t => t.phoneNumber)?.phoneNumber;
         if (phone) {
             const what = tickets.length === 1 ? 'your raffle ticket' : `your ${tickets.length} raffle tickets`;
-            await smsService.sendSMS([phone], `Hi ${first.firstName}, ${what} for ${mail.name} ${tickets.length === 1 ? 'is' : 'are'} not paid yet (${kes(totalAmount)}). Log in to pay: ${payUrl}`, { template: 'sms:raffle-payment-reminder', dedupeKey: `sms:${key}` });
+            await smsService.sendSMS([phone], `Hi ${first.firstName}, ${what} for ${mail.name} ${tickets.length === 1 ? 'is' : 'are'} not paid yet (${kes(totalAmount)}). Log in to pay: ${payUrl}`, { template: 'sms:raffle-payment-reminder', dedupeKey: `sms:${key}`, expiresAt });
         }
         if (first.email) {
-            await sendRaffleEmail(first.id, 'raffle_payment_reminder_periodic', { firstName: first.firstName, email: first.email, ticketCount: tickets.length, totalAmount, payUrl }, { event: mail, dedupeKey: `email:${key}` });
+            await sendRaffleEmail(first.id, 'raffle_payment_reminder_periodic', { firstName: first.firstName, email: first.email, ticketCount: tickets.length, totalAmount, payUrl }, { event: mail, dedupeKey: `email:${key}`, expiresAt });
         }
     }
 }
@@ -174,6 +178,6 @@ export async function runReminders({ now = new Date(), only }: { now?: Date; onl
     const step = (name: string, run: () => Promise<void>) => run().catch(err => console.error(`[Reminders] ${name} failed:`, err));
     if (!only || daysLeft === 0) await step('riders', () => remindRiders(event, mail, daysLeft));
     if (only || daysLeft === 0) return;
-    await step('payments', () => remindToPay(event, mail, today));
+    await step('payments', () => remindToPay(event, mail, today, now));
     await step('raffle', () => remindRaffleBuyers(event, mail, today, now));
 }

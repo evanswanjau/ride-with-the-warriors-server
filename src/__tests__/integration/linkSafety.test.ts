@@ -131,10 +131,15 @@ describe.skipIf(!process.env.DATABASE_URL)('link safety', () => {
         const late = await make('sms:reminder_1d', secondsAgo(60));
         await prisma.notification.updateMany({ data: { status: 'FAILED', attempts: MAX_ATTEMPTS } });
         expect((await request.post('/api/v1/admin/notifications/retry-failed').set((await adminWith('viewer')).headers)).status).toBe(403);
-        expect((await request.post('/api/v1/admin/notifications/retry-failed').set((await adminWith('admin')).headers)).body).toEqual({ requeued: 2 }); // not the login code
+        expect((await request.post('/api/v1/admin/notifications/retry-failed').set((await adminWith('admin')).headers)).body).toEqual({ requeued: 1 }); // not the login code, nor the late one
         await processOutbox();
         expect(delivered).toHaveLength(1);
         expect((await prisma.notification.findUniqueOrThrow({ where: { id: ok.id } })).status).toBe('SENT');
+        expect(await prisma.notification.findUniqueOrThrow({ where: { id: late.id } })).toMatchObject({ status: 'FAILED', attempts: MAX_ATTEMPTS });
+        // Asked for by itself, it is still not sent late.
+        await prisma.notification.update({ where: { id: late.id }, data: { status: 'PENDING', attempts: 0 } });
+        await processOutbox();
+        expect(delivered).toHaveLength(1);
         expect(await prisma.notification.findUniqueOrThrow({ where: { id: late.id } })).toMatchObject({ status: 'FAILED', lastError: 'Too late to send' });
     });
 });

@@ -47,8 +47,12 @@ export async function addBike(riderId: string, entryId: string, unpaid: boolean,
     return prisma.$transaction(async (tx) => {
         const entry = await lockEntry(tx, entryId);
         if (unpaid) await assertEditable(tx, entry);
-        await tx.bikeHire.deleteMany({ where: { registrationId: riderId, status: 'CANCELLED' } });
-        const hire = await tx.bikeHire.create({ data: { registrationId: riderId, amount: event.bikeHirePrice, status: 'PENDING', accountId, eventYear: event.year } });
+        const booked = { amount: event.bikeHirePrice, status: 'PENDING', accountId, eventYear: event.year };
+        // A cancelled hire is used again: a payment made for it stays a bike payment.
+        const { count } = await tx.bikeHire.updateMany({ where: { registrationId: riderId, status: 'CANCELLED' }, data: { ...booked, checkoutRequestId: null } });
+        const hire = count
+            ? await tx.bikeHire.findUniqueOrThrow({ where: { registrationId: riderId } })
+            : await tx.bikeHire.create({ data: { registrationId: riderId, ...booked } });
         if (unpaid) await changePrice(tx, entryId, riderId, event.bikeHirePrice);
         return hire;
     }, LOCKED_TX);

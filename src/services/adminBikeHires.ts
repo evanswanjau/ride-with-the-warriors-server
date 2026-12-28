@@ -79,6 +79,10 @@ export async function setBikeHireStatus(id: string, status: BikeHireStatus, by: 
     if (status !== 'PENDING' && hire.registration.status === 'UNPAID') throw new DraftError(409, 'NOT_PAID', 'This rider has not paid for the entry yet. The bike is part of that payment.');
     const { registrationId, eventYear } = hire;
     return prisma.$transaction(async (tx) => {
+        // Two admins at once: the second sees what the first did.
+        const [locked] = await tx.$queryRaw<{ status: string }[]>`SELECT "status" FROM "BikeHire" WHERE "id" = ${id} FOR UPDATE`;
+        const was = locked?.status;
+        if (was === 'CANCELLED') throw new DraftError(409, 'BIKE_CANCELLED', 'This hire was cancelled. The rider can book a bike again.');
         if (HANDED_OVER.includes(status)) {
             const marks = await tx.riderCheckIn.findUnique({ where: { registrationId }, select: { bikeGivenAt: true } });
             // The first hand-over keeps its time and who did it.
@@ -90,8 +94,8 @@ export async function setBikeHireStatus(id: string, status: BikeHireStatus, by: 
             await tx.riderCheckIn.updateMany({ where: { registrationId }, data: { bikeGivenAt: null, bikeGivenBy: null } });
         }
         // Marked paid by hand: recorded as cash, so the totals add up (services/handMarks.ts).
-        if (hire.status === 'PENDING' && status !== 'PENDING') await recordMarkedPaid(tx, { purpose: 'BIKE_HIRE', bikeHireId: id, registrationId }, Math.round(hire.amount), by);
-        if (hire.status !== 'PENDING' && status === 'PENDING') await undoMarkedPaid(tx, { bikeHireId: id }, by);
+        if (was === 'PENDING' && status !== 'PENDING') await recordMarkedPaid(tx, { purpose: 'BIKE_HIRE', bikeHireId: id, registrationId }, Math.round(hire.amount), by);
+        if (was !== 'PENDING' && status === 'PENDING') await undoMarkedPaid(tx, { bikeHireId: id }, by);
         return tx.bikeHire.update({ where: { id }, data: { status } });
     });
 }

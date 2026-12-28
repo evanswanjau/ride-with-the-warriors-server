@@ -127,10 +127,8 @@ async function sendResetLink(admin: { id: string; email: string; name: string; r
     const recent = await prisma.adminInvite.count({ where: { adminId: admin.id, createdAt: { gt: new Date(now.getTime() - 3600_000) } } });
     if (recent >= RESETS_AN_HOUR) return;
     const token = randomBytes(32).toString('base64url');
-    await prisma.$transaction([
-        prisma.adminInvite.updateMany({ where: { adminId: admin.id, acceptedAt: null, revokedAt: null }, data: { revokedAt: now } }),
-        prisma.adminInvite.create({ data: { adminId: admin.id, email: admin.email, name: admin.name, role: admin.role, tokenHash: hashToken(token), expiresAt: new Date(now.getTime() + RESET_TTL_MS) } }),
-    ]);
+    // Links sent before stay good, so nobody can break an admin's reset by asking again and again.
+    await prisma.adminInvite.create({ data: { adminId: admin.id, email: admin.email, name: admin.name, role: admin.role, tokenHash: hashToken(token), expiresAt: new Date(now.getTime() + RESET_TTL_MS) } });
     const url = inviteUrl(token);
     const text = `Hi ${admin.name}, set a new password for the Ride With The Warriors admin with this link. It works once, for 2 hours. If you did not ask for it, ignore this email: your password stays the same.`;
     await enqueue({
@@ -186,6 +184,8 @@ export async function acceptInvite(token: string, password: string, now = new Da
         const fields = { id: true, email: true, name: true, role: true } as const;
         if (invite.adminId) {
             await tx.adminSession.deleteMany({ where: { adminId: invite.adminId } });
+            // The other links asked for end with this one.
+            await tx.adminInvite.updateMany({ where: { adminId: invite.adminId, acceptedAt: null, revokedAt: null }, data: { revokedAt: now } });
             return tx.admin.update({ where: { id: invite.adminId }, data: { passwordHash }, select: fields });
         }
         if (await tx.admin.findUnique({ where: { email: invite.email } })) {

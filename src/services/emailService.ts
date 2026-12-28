@@ -107,7 +107,7 @@ export async function sendRaffleEmail(
   ticketId: string,
   type: EmailType,
   data: RaffleTicketData | RafflePaymentReminderData,
-  opts: { event?: MailEvent; dedupeKey?: string } = {},
+  opts: { event?: MailEvent; dedupeKey?: string; expiresAt?: Date } = {},
 ): Promise<boolean> {
   if (!opts.dedupeKey && await wasEmailSent(ticketId, type)) {
     console.log(`[Email] Skipping ${type} for Raffle ${ticketId} - already sent`);

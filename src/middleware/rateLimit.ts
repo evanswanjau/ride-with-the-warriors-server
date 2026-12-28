@@ -30,11 +30,11 @@ const HOUR = 60 * 60 * 1000;
 const QUARTER = 15 * 60 * 1000;
 const perAccount = (req: Request) => `account:${(req as UserRequest).account?.id}`;
 
-/** Asking for a login code: 300 per hour per IP (and 8 per 10 minutes per phone or email). */
-export const loginStartLimiter = limit(HOUR, 300, 'Too many attempts. Please try again later.');
+/** Asking for a login code: 1,000 per hour per IP (and 8 per 10 minutes per phone or email). */
+export const loginStartLimiter = limit(HOUR, 1000, 'Too many attempts. Please try again later.');
 
-/** Entering a login code: 600 per 15 minutes per IP (and 5 guesses per code). */
-export const loginVerifyLimiter = limit(QUARTER, 600, 'Too many attempts. Please try again later.');
+/** Entering a login code: 2,000 per 15 minutes per IP (and 5 guesses per code). */
+export const loginVerifyLimiter = limit(QUARTER, 2000, 'Too many attempts. Please try again later.');
 
 /** Changing the account's phone or email: 20 per hour per account. */
 export const contactLimiter = limit(HOUR, 20, 'Too many attempts. Please try again later.', perAccount);

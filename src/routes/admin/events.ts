@@ -190,6 +190,9 @@ adminEventsRouter.post('/:year/:what/:action', requireRole('super_admin'), async
                 return res.status(400).json({ error: { code: 'NOT_CURRENT', message: `Only the current event (${current.year}) can be opened.` } });
             }
             if (what !== 'feedback' && !event.date) return res.status(400).json(NO_DATE);
+            if (what === 'registration' && event.riderCap === null) {
+                return res.status(400).json({ error: { code: 'NO_RIDER_CAP', message: 'Set the most riders you can take first. Without it, nothing stops payments when the ride is full.' } });
+            }
             if (what === 'registration' && await prisma.pricingCategory.count({ where: { eventYear: event.year } }) === 0) {
                 return res.status(400).json({ error: { code: 'NO_PRICING', message: `The ${event.year} event has no pricing categories yet.` } });
             }

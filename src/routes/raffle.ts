@@ -127,19 +127,19 @@ raffleRouter.delete('/unpaid', requireUser, async (req: UserRequest, res, next) 
 raffleRouter.post('/pay/stk-push', requireUser, async (req: UserRequest, res) => {
   const { ticketIds, phoneNumber } = req.body;
 
-  if (!ticketIds || !Array.isArray(ticketIds) || ticketIds.length === 0 || ticketIds.length > MAX_TICKETS_PER_PURCHASE || !phoneNumber) {
+  if (!ticketIds || !Array.isArray(ticketIds) || ticketIds.length === 0 || ticketIds.length > MAX_TICKETS_PER_PURCHASE || !ticketIds.every(id => typeof id === 'string') || !phoneNumber) {
     return res.status(400).json({ error: { code: 'VALIDATION', message: 'ticketIds (array) and phoneNumber are required' } });
   }
 
-  // Every ticket must be this account's and still unpaid.
-  const owned = await prisma.raffleTicket.count({ where: { id: { in: ticketIds }, accountId: req.account!.id, status: 'UNPAID' } });
-  if (owned !== new Set(ticketIds).size) {
-    return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Unpaid tickets not found' } });
-  }
-
-  const totalAmount = await ticketsTotal(ticketIds);
-
   try {
+    // Every ticket must be this account's and still unpaid.
+    const owned = await prisma.raffleTicket.count({ where: { id: { in: ticketIds }, accountId: req.account!.id, status: 'UNPAID' } });
+    if (owned !== new Set(ticketIds).size) {
+      return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Unpaid tickets not found' } });
+    }
+
+    const totalAmount = await ticketsTotal(ticketIds);
+
     const reply = promptReply(await sendItemPrompt({ purpose: 'RAFFLE', raffleTicketIds: [...new Set(ticketIds as string[])] }, totalAmount, String(phoneNumber)));
     return res.status(reply.status).json(reply.body);
   } catch (err) {

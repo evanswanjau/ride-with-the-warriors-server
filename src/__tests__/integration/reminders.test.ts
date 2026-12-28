@@ -140,6 +140,16 @@ describe.skipIf(!process.env.DATABASE_URL)('reminders', () => {
         expect((await request.get(`/api/v1/pay/${token}`)).body.entry).toMatchObject({ amount: 1800, share: true });
     });
 
+    it('one rider paying their share does not stop the reminders of the others', async () => {
+        const t = await team({ payMode: 'EACH' });
+        await request.post(`/api/v1/entries/${t.entryId}/share-links`).set(t.headers).send({ send: false });
+        await prisma.payment.create({ data: { purpose: 'REGISTRATION', registrationGroupId: t.entryId, registrationId: t.registrationId, riderShare: true, amount: 1800, phone: '254711000100', status: 'FLAGGED', checkoutRequestId: randomUUID() } });
+        await runReminders({ now: daysLater(3) });
+        expect((await sent('sms:payment')).map(m => m.to).sort()).toEqual([1, 2, 3, 4].map(i => `25471100010${i}`));
+        // A day late it may be paid already, so it is not sent any more.
+        expect((await prisma.notification.findFirstOrThrow({ where: { template: 'sms:payment-reminder' } })).meta).toHaveProperty('expiresAt');
+    });
+
     it('an unpaid raffle buyer is reminded of what their tickets cost, while the raffle is open', async () => {
         const forced = process.env.RAFFLE_OPEN;
         delete process.env.RAFFLE_OPEN;

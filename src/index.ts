@@ -163,6 +163,10 @@ if (shouldListen()) {
     server.close(() => { prisma.$disconnect().finally(() => process.exit(0)); });
     server.closeIdleConnections();
   };
+  // One request's forgotten error must not stop the server for everyone who is paying.
+  process.on('unhandledRejection', (err) => {
+    console.error('[server] Unhandled rejection:', err);
+  });
   process.on('SIGINT', () => stop('SIGINT'));
   process.on('SIGTERM', () => stop('SIGTERM'));
 }

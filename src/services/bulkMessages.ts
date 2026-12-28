@@ -84,7 +84,7 @@ async function chosenPeople(r: BulkRequest): Promise<Person[]> {
     if (r.targetEntity === 'raffle') {
         const statuses = TICKET_STATUS[text(r.targetStatus)];
         const tickets = await prisma.raffleTicket.findMany({
-            where: { ...ofYear, ...(statuses ? { status: { in: statuses } } : {}) }, orderBy: NEWEST_LAST,
+            where: { ...ofYear, status: statuses ? { in: statuses } : { not: 'VOID' } }, orderBy: NEWEST_LAST,
             select: { id: true, ticketNumber: true, firstName: true, lastName: true, phoneNumber: true, email: true },
         });
         return tickets.map(x => person(x.id, x.firstName, x.lastName, x.phoneNumber, x.email, x.ticketNumber));

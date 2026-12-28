@@ -104,49 +104,53 @@ function splitName(full: string | null) {
 // Used by the payment page (summary + polling). Only the owner or the rider
 // themselves can read a registration. `payload` keeps the shape the page reads; it is
 // built from the entry, not read from the stored form.
-registrationsRouter.get('/:id', requireUser, async (req: UserRequest, res) => {
-  const rec = await getRider(req.params.id);
-  const me = req.account!.id;
-  const entry = rec?.registrationGroup;
-  if (!rec || !entry || (rec.accountId !== me && rec.participantAccountId !== me)) {
-    return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Registration not found' } });
-  }
-  // Owner sees every rider of the entry; a participant sees only their own row.
-  const riders = rec.accountId === me ? await entryRiders(entry.id) : [rec];
-  const first = riders[0] ?? rec;
-  // A team paying rider by rider: this page is for this rider's own share.
-  const share = entry.splitStartedAt ? { amount: rec.amountKes ?? 0, ...await shareFailure(rec) } : null;
-  const classifications = Array.isArray(entry.classifications) ? entry.classifications as { category?: string }[] : [];
-  res.json({
-    registration: {
-      id: rec.id,
-      status: rec.status,
-      bibNumber: rec.bibNumber ?? null,
-      riders: riders.map((r) => ({
-        id: r.id,
-        firstName: r.firstName,
-        lastName: r.lastName,
-        category: r.category,
-        bibNumber: r.bibNumber ?? null,
-        isCaptain: !!r.isCaptain,
-        gender: r.gender,
-        dob: r.dob,
-      })),
-      type: entry.type,
-      circuitId: entry.circuitId,
-      phoneNumber: rec.phoneNumber,
-      classifications: classifications.map((c) => ({ category: c?.category })),
-      payMode: entry.payMode,
-      pricing: { totalAmount: share?.amount ?? amountDue(entry) },
-      payload: {
-        riderDetails: entry.type === 'individual' ? { firstName: first.firstName, lastName: first.lastName } : undefined,
-        teamDetails: entry.type === 'team' ? { teamName: entry.teamName } : undefined,
-        familyDetails: entry.type === 'family' ? { guardian: splitName(first.guardianName) } : undefined,
-        paymentFailed: share?.paymentFailed ?? entry.paymentFailed,
-        paymentFailureReason: share ? share.paymentFailureReason : entry.paymentFailureReason,
+registrationsRouter.get('/:id', requireUser, async (req: UserRequest, res, next) => {
+  try {
+    const rec = await getRider(req.params.id);
+    const me = req.account!.id;
+    const entry = rec?.registrationGroup;
+    if (!rec || !entry || (rec.accountId !== me && rec.participantAccountId !== me)) {
+      return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Registration not found' } });
+    }
+    // Owner sees every rider of the entry; a participant sees only their own row.
+    const riders = rec.accountId === me ? await entryRiders(entry.id) : [rec];
+    const first = riders[0] ?? rec;
+    // A team paying rider by rider: this page is for this rider's own share.
+    const share = entry.splitStartedAt ? { amount: rec.amountKes ?? 0, ...await shareFailure(rec) } : null;
+    const classifications = Array.isArray(entry.classifications) ? entry.classifications as { category?: string }[] : [];
+    res.json({
+      registration: {
+        id: rec.id,
+        status: rec.status,
+        bibNumber: rec.bibNumber ?? null,
+        riders: riders.map((r) => ({
+          id: r.id,
+          firstName: r.firstName,
+          lastName: r.lastName,
+          category: r.category,
+          bibNumber: r.bibNumber ?? null,
+          isCaptain: !!r.isCaptain,
+          gender: r.gender,
+          dob: r.dob,
+        })),
+        type: entry.type,
+        circuitId: entry.circuitId,
+        phoneNumber: rec.phoneNumber,
+        classifications: classifications.map((c) => ({ category: c?.category })),
+        payMode: entry.payMode,
+        pricing: { totalAmount: share?.amount ?? amountDue(entry) },
+        payload: {
+          riderDetails: entry.type === 'individual' ? { firstName: first.firstName, lastName: first.lastName } : undefined,
+          teamDetails: entry.type === 'team' ? { teamName: entry.teamName } : undefined,
+          familyDetails: entry.type === 'family' ? { guardian: splitName(first.guardianName) } : undefined,
+          paymentFailed: share?.paymentFailed ?? entry.paymentFailed,
+          paymentFailureReason: share ? share.paymentFailureReason : entry.paymentFailureReason,
+        },
       },
-    },
-  });
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // ?year=2026 for a past event's categories; the current event's by default.
