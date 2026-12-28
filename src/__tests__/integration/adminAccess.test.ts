@@ -9,6 +9,7 @@ import supertest from 'supertest';
 import bcrypt from 'bcrypt';
 import { randomBytes, randomUUID } from 'crypto';
 import app from '../../index.js';
+import { AREAS } from '../../services/adminAreas.js';
 import { prisma } from '../../storage/prisma.js';
 
 const request = supertest(app);
@@ -18,7 +19,7 @@ const PASSWORD = 'Correct-Horse-1';
 async function adminWith(role: string) {
     const email = `${role}-${randomUUID().slice(0, 8)}@test.local`;
     const admin = await prisma.admin.create({
-        data: { email, name: `${role} tester`, role, passwordHash: await bcrypt.hash(PASSWORD, 4) },
+        data: { email, name: `${role} tester`, role, areas: [...AREAS], passwordHash: await bcrypt.hash(PASSWORD, 4) },
     });
     const token = randomBytes(32).toString('hex');
     await prisma.adminSession.create({ data: { adminId: admin.id, token, expiresAt: new Date(Date.now() + 3_600_000) } });
@@ -67,12 +68,12 @@ describe.skipIf(!hasDb)('Admin access', () => {
             expect(await prisma.registration.findUnique({ where: { id } })).not.toBeNull();
         });
 
-        it('only a super_admin can send bulk messages', async () => {
+        it('a viewer cannot send bulk messages, an admin with the Messages area can', async () => {
+            const viewer = await adminWith('viewer');
             const admin = await adminWith('admin');
-            const superAdmin = await adminWith('super_admin');
-            expect((await request.post('/api/v1/admin/email/bulk-send').set(admin.auth).send({})).status).toBe(403);
-            // Passes the role check; fails validation because the body is empty.
-            expect((await request.post('/api/v1/admin/email/bulk-send').set(superAdmin.auth).send({})).status).toBe(400);
+            expect((await request.post('/api/v1/admin/email/bulk-send').set(viewer.auth).send({})).status).toBe(403);
+            // Passes the check; fails validation because the body is empty.
+            expect((await request.post('/api/v1/admin/email/bulk-send').set(admin.auth).send({})).status).toBe(400);
         });
 
         it('an unknown role is treated as viewer', async () => {

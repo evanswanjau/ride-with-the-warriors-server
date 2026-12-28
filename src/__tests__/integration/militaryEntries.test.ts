@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import { randomBytes, randomUUID } from 'crypto';
 import bcrypt from 'bcrypt';
+import { AREAS } from '../../services/adminAreas.js';
 import { prisma } from '../../storage/prisma.js';
 import { adult, cleanEntries, login, request } from '../fixtures/entryFlows.js';
 
@@ -12,7 +13,7 @@ const hasDb = !!process.env.DATABASE_URL;
 
 async function adminAuth(role: 'viewer' | 'admin') {
     const admin = await prisma.admin.create({
-        data: { email: `${role}-${randomUUID().slice(0, 8)}@test.local`, name: `${role} tester`, role, passwordHash: await bcrypt.hash('Correct-Horse-1', 4) },
+        data: { email: `${role}-${randomUUID().slice(0, 8)}@test.local`, name: `${role} tester`, role, areas: [...AREAS], passwordHash: await bcrypt.hash('Correct-Horse-1', 4) },
     });
     const token = randomBytes(32).toString('hex');
     await prisma.adminSession.create({ data: { adminId: admin.id, token, expiresAt: new Date(Date.now() + 3_600_000) } });

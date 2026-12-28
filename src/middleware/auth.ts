@@ -1,5 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
+import { areasOf, type Area } from '../services/adminAreas.js';
 import { prisma } from '../storage/prisma.js';
+import { mayAsk } from './adminAccess.js';
 
 export interface AuthenticatedRequest extends Request {
     admin?: {
@@ -7,6 +9,8 @@ export interface AuthenticatedRequest extends Request {
         email: string;
         name: string;
         role: string;
+        /** What they may open; a super admin has every area. */
+        areas: Area[];
     };
 }
 
@@ -14,7 +18,8 @@ export interface AuthenticatedRequest extends Request {
  * Admin roles, lowest first:
  *   viewer       reads only
  *   admin        reads and changes (status updates, resends, referrals…)
- *   super_admin  also deletes and sends bulk messages
+ *   super_admin  also deletes and manages admins
+ * Where they may do it is a second question: the areas of the account (adminAccess.ts).
  * An unknown role is treated as viewer.
  */
 export type AdminRole = 'viewer' | 'admin' | 'super_admin';
@@ -32,12 +37,15 @@ export function minimumRoleFor(method: string): AdminRole {
     return 'admin';
 }
 
+const ADMIN_BASE = /^\/api\/v1\/admin/i;
+
 const forbidden = (res: Response, needed: AdminRole) =>
     res.status(403).json({ error: { code: 'FORBIDDEN', message: `This action needs the ${needed} role.` } });
 
 /**
- * Checks the admin session and the role the request method needs
- * (see minimumRoleFor). Routes that need more use requireRole as well.
+ * Checks the admin session, the role the request method needs (see minimumRoleFor)
+ * and the areas the address needs (adminAccess.ts), as the account is at this moment.
+ * Routes that need more use requireRole as well.
  * The admin auth routes (logout, me) are open to every role.
  */
 export async function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
@@ -57,6 +65,7 @@ export async function requireAdmin(req: AuthenticatedRequest, res: Response, nex
                         email: true,
                         name: true,
                         role: true,
+                        areas: true,
                         disabledAt: true,
                     }
                 }
@@ -69,12 +78,15 @@ export async function requireAdmin(req: AuthenticatedRequest, res: Response, nex
         }
 
         const { disabledAt: _disabled, ...admin } = session.admin;
-        req.admin = admin;
+        req.admin = { ...admin, areas: areasOf(admin) };
 
         const isAuthRoute = (req.baseUrl ?? '').endsWith('/admin/auth');
         const needed = minimumRoleFor(req.method);
         if (!isAuthRoute && roleRank(session.admin.role) < RANK[needed]) {
             return forbidden(res, needed);
+        }
+        if (!isAuthRoute && !mayAsk(req.admin, req.method, `${req.baseUrl ?? ''}${req.path ?? ''}`.replace(ADMIN_BASE, ''))) {
+            return res.status(403).json({ error: { code: 'FORBIDDEN', message: 'You do not have access to this. Ask the super admin.' } });
         }
         next();
     } catch (error) {

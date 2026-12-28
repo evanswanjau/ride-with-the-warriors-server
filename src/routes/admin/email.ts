@@ -192,7 +192,7 @@ function bulkRequest(body: Record<string, unknown> = {}): BulkRequest | string {
 }
 
 // How many people the choice reaches. Takes the same body as bulk-send; the message may be only its {names}.
-emailRouter.post('/recipients', requireRole('super_admin'), async (req, res, next) => {
+emailRouter.post('/recipients', async (req, res, next) => {
     try {
         const request = bulkRequest(req.body);
         if (typeof request === 'string') return res.status(400).json({ ok: false, error: request });
@@ -207,7 +207,7 @@ emailRouter.post('/recipients', requireRole('super_admin'), async (req, res, nex
  * message) and `sendId`; the real send must bring both back, and is refused when the people or
  * the texts are no longer the ones that were previewed.
  */
-emailRouter.post('/bulk-send', requireRole('super_admin'), async (req, res, next) => {
+emailRouter.post('/bulk-send', async (req, res, next) => {
     try {
         const request = bulkRequest(req.body);
         if (typeof request === 'string') return res.status(400).json({ ok: false, error: request });

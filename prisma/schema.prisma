@@ -245,8 +245,10 @@ model Admin {
   email        String         @unique
   passwordHash String
   name         String
-  // viewer (read only) | admin (read and change) | super_admin (also deletes and bulk messages).
+  // viewer (read only) | admin (read and change) | super_admin (every area; also deletes and manages admins).
   role         String         @default("admin")
+  // What they may open: src/services/adminAreas.ts. Not used for a super admin.
+  areas        String[]       @default([])
   createdAt    DateTime       @default(now())
   lastLogin    DateTime?
   // Set when a super admin disables the account: no login, sessions removed. Never deleted,
@@ -294,6 +296,7 @@ model AdminInvite {
   email       String
   name        String
   role        String
+  areas       String[]  @default([])
   /// A password reset for this admin; null for an invite of someone new.
   adminId     String?
   tokenHash   String    @unique

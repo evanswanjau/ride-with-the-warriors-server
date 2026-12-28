@@ -6,6 +6,7 @@ import supertest from 'supertest';
 import bcrypt from 'bcrypt';
 import { randomBytes, randomUUID } from 'crypto';
 import app from '../../index.js';
+import { AREAS } from '../../services/adminAreas.js';
 import { prisma } from '../../storage/prisma.js';
 import { csvCell, toCsv } from '../../utils/csv.js';
 
@@ -26,7 +27,7 @@ describe('csv', () => {
 
 async function adminWith(role: string) {
     const admin = await prisma.admin.create({
-        data: { email: `${role}-${randomUUID().slice(0, 8)}@test.local`, name: role, role, passwordHash: await bcrypt.hash('x-Password-1', 4) },
+        data: { email: `${role}-${randomUUID().slice(0, 8)}@test.local`, name: role, role, areas: [...AREAS], passwordHash: await bcrypt.hash('x-Password-1', 4) },
     });
     const token = randomBytes(32).toString('hex');
     await prisma.adminSession.create({ data: { adminId: admin.id, token, expiresAt: new Date(Date.now() + 3_600_000) } });

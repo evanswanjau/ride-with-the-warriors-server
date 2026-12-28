@@ -10,6 +10,7 @@ import supertest from 'supertest';
 import bcrypt from 'bcrypt';
 import { randomBytes, randomUUID } from 'crypto';
 import app from '../../index.js';
+import { AREAS } from '../../services/adminAreas.js';
 import { prisma } from '../../storage/prisma.js';
 
 const request = supertest(app);
@@ -38,7 +39,7 @@ async function rider(accountId: string, over: Record<string, unknown> = {}) {
 
 async function admin(role = 'admin') {
     const a = await prisma.admin.create({
-        data: { email: `${role}-${randomUUID().slice(0, 8)}@test.local`, name: 'Tester', role, passwordHash: await bcrypt.hash('x-Password-1', 4) },
+        data: { email: `${role}-${randomUUID().slice(0, 8)}@test.local`, name: 'Tester', role, areas: [...AREAS], passwordHash: await bcrypt.hash('x-Password-1', 4) },
     });
     const token = randomBytes(32).toString('hex');
     await prisma.adminSession.create({ data: { adminId: a.id, token, expiresAt: new Date(Date.now() + 3_600_000) } });

@@ -9,6 +9,7 @@ import supertest from 'supertest';
 import bcrypt from 'bcrypt';
 import { randomBytes, randomUUID } from 'crypto';
 import app from '../../index.js';
+import { AREAS } from '../../services/adminAreas.js';
 import { prisma } from '../../storage/prisma.js';
 import { cleanupExpiredLogins } from '../../services/cleanup.js';
 
@@ -19,7 +20,7 @@ const uniq = () => `${Date.now()}${seq++}`;
 
 async function adminAuth(role: string) {
     const admin = await prisma.admin.create({
-        data: { email: `${role}-${uniq()}@test.local`, name: role, role, passwordHash: await bcrypt.hash('x', 4) },
+        data: { email: `${role}-${uniq()}@test.local`, name: role, role, areas: [...AREAS], passwordHash: await bcrypt.hash('x', 4) },
     });
     const token = randomBytes(32).toString('hex');
     await prisma.adminSession.create({ data: { adminId: admin.id, token, expiresAt: new Date(Date.now() + 3_600_000) } });
