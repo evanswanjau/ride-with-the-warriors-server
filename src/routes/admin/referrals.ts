@@ -31,6 +31,7 @@ adminReferralsRouter.get('/tickets/:code', async (req, res) => {
     const tickets = await prisma.raffleTicket.findMany({
       where: { referralCode: code },
       orderBy: { createdAt: 'desc' },
+      select: { id: true, ticketNumber: true, status: true, firstName: true, lastName: true, createdAt: true },
     });
     return res.json({ tickets, code });
   } catch (err) {

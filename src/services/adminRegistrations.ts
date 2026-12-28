@@ -247,6 +247,14 @@ export async function riderWithEntry(id: string) {
 
 /** What was done with money; the notes and reasons in these rows name amounts. */
 const MONEY_ACTIONS = ['refund-note', 'pay-share'];
+/** A status is set by hand because of money, and the reason says so ("paid 3,500 in cash"). */
+const STATUS_ACTIONS = ['registration:change-status', 'PATCH /api/v1/admin/registrations/:id'];
+
+/** A row without the amounts: the new price after a rider's edit, and the reason of a status set by hand. */
+function auditWithoutMoney<T extends { action: string; details: unknown }>(row: T): T {
+    const hidden = STATUS_ACTIONS.includes(row.action) ? ['requoted', 'reason'] : ['requoted'];
+    return { ...row, details: JSON.parse(JSON.stringify(row.details ?? null, (key, value) => (hidden.includes(key) ? undefined : value))) };
+}
 
 /** Refund notes and the audit trail for a rider's entry, newest first. `money`: with what was done with money. */
 export async function registrationHistory(id: string, money: boolean) {
@@ -265,5 +273,5 @@ export async function registrationHistory(id: string, money: boolean) {
             take: 50,
         }),
     ]);
-    return { entryId, notes, audit };
+    return { entryId, notes, audit: money ? audit : audit.map(auditWithoutMoney) };
 }

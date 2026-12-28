@@ -30,6 +30,7 @@ async function clean() {
     await prisma.bikeHire.deleteMany({ where: { registrationId: mine } });
     await prisma.registration.deleteMany({ where: { id: mine } });
     await prisma.registrationGroup.deleteMany({ where: { id: mine } });
+    await prisma.raffleTicket.deleteMany({ where: { id: mine } });
     await removeTestAdmins();
 }
 
@@ -66,6 +67,9 @@ describe.skipIf(!hasDb)('Money hidden, desks kept small', () => {
                 { actorType: 'admin', adminEmail: 'x@test.local', entityId: PAID, action: 'POST /api/v1/admin/registrations/:id/refund-notes', details: { body: { note: 'Sent back KES 48,713', amountKes: AMOUNT } } },
                 { actorType: 'admin', adminEmail: 'x@test.local', entityId: PAID, action: 'registration:pay-share', details: { amountKes: AMOUNT, reason: 'gave 48,713 in cash' } },
                 { actorType: 'admin', adminEmail: 'x@test.local', entityId: PAID, action: 'registration:edit-details', details: { changes: { firstName: { from: 'A', to: 'Abena' } }, reason: 'Typo' } },
+                { actorType: 'admin', adminEmail: 'x@test.local', entityId: UNPAID, action: 'registration:change-status', details: { from: 'UNPAID', to: 'PAID', reason: 'Paid 48,713 in cash' } },
+                { actorType: 'admin', adminEmail: 'x@test.local', entityId: UNPAID, action: 'PATCH /api/v1/admin/registrations/:id', details: { body: { status: 'PAID', reason: 'Paid 48,713 in cash' } } },
+                { actorType: 'account', adminEmail: 'amh@test.local', entityId: UNPAID, action: 'rider:edit', details: { changes: { category: { from: 'a', to: 'b' } }, requoted: { from: 3000, to: AMOUNT } } },
             ],
         });
         await prisma.notification.create({ data: { id: 'AMH-note', channel: 'SMS', recipient: 'amh@test.local', template: 'sms:test', dedupeKey: 'amh-note', status: 'SENT', payload: { message: 'We got KES 48,713' } } });
@@ -112,6 +116,24 @@ describe.skipIf(!hasDb)('Money hidden, desks kept small', () => {
         const csv = (await get(`/exports/registrations.csv?search=amhara&year=${YEAR}`, headers)).text;
         expect(csv).toContain('Abena');
         expect(csv).not.toMatch(/totalAmount|mpesaCode|AMHCODE1/);
+    });
+
+    it('the history tells a change of status and of details, not what was typed about the money', async () => {
+        const read = async (...areas: Area[]) => get(`/registrations/${UNPAID}/history`, await as(...areas));
+        const small = await read('registrations');
+        expect(small.text).not.toMatch(SEEN);
+        expect(small.body.audit).toHaveLength(3);
+        expect(small.body.audit.find((a: { action: string }) => a.action === 'registration:change-status').details).toEqual({ from: 'UNPAID', to: 'PAID' });
+        expect(small.body.audit.find((a: { action: string }) => a.action === 'rider:edit').details).toEqual({ changes: { category: { from: 'a', to: 'b' } } });
+        expect((await read('registrations', 'money')).text.match(/48,?713/g)).toHaveLength(3);
+    });
+
+    it('the tickets of a referral code come without ID numbers and payments', async () => {
+        await prisma.raffleTicket.create({ data: { id: 'AMH-ticket', ticketNumber: 'AMHT1', eventYear: YEAR, firstName: 'Tess', lastName: 'Amhara', email: 'amh@test.local', phoneNumber: '254712000111', idNumber: 'ID-AMH-ticket', gender: 'female', referralCode: 'AMHREF', status: 'SOLD', state: 'PAID', priceKes: AMOUNT, paymentDetails: { Amount: AMOUNT } } });
+        const res = await get('/referrals/tickets/AMHREF', await as('messages'));
+        expect(res.body.tickets).toMatchObject([{ ticketNumber: 'AMHT1', firstName: 'Tess' }]);
+        expect(res.text).not.toMatch(SEEN);
+        expect(res.text).not.toContain('ID-AMH');
     });
 
     it('a change of details does not tell what the new category costs', async () => {
@@ -200,12 +222,17 @@ describe.skipIf(!hasDb)('Money hidden, desks kept small', () => {
         expect(await search('AMH3')).toMatchObject([{ id: BIKER, due: null, bike: { id: bike.id, amountKes: AMOUNT } }]);
         expect(await search('a')).toEqual([]);
         // Only ten are shown, so whoever still has to pay comes first.
+        expect(await search('ID-AMH')).toEqual([]);
         const statuses = (await search('amhara')).map((r: { status: string }) => r.status);
         expect(new Set(statuses).size).toBeGreaterThan(1);
         expect(statuses[0]).toBe('UNPAID');
         expect((await get(`/registrations/${UNPAID}`, headers)).status).toBe(403);
         expect((await request.post(`${API}/registrations/${PAID}/refund-notes`).set(headers).send({ note: 'Asked at the office' })).status).toBe(201);
         await prisma.refundNote.deleteMany({ where: { note: 'Asked at the office' } });
+        // Money goes back mostly after a cancellation: they are found too, with nothing to pay.
+        await prisma.registration.update({ where: { id: BIKER }, data: { status: 'CANCELLED' } });
+        expect(await search('AMH3')).toMatchObject([{ id: BIKER, status: 'CANCELLED', due: null, bike: null }]);
+        await prisma.registration.update({ where: { id: BIKER }, data: { status: 'PAID' } });
     });
 
     it('the overview has only the parts of a person', async () => {
@@ -242,5 +269,16 @@ describe.skipIf(!hasDb)('Money hidden, desks kept small', () => {
         expect(res.body).toEqual({ totals: { riders: 4 }, counts: { PAID: 3, UNPAID: 1 }, lateCount: 0 });
         expect((await get('/registrations/options', headers)).status).toBe(200);
         expect((await get('/registrations?limit=1', headers)).status).toBe(403);
+    });
+
+    it('a message is previewed without showing the contacts of riders, or finding them by ID number', async () => {
+        const preview = async (search: string, ...areas: Area[]) => (await request.post(`${API}/email/bulk-send`).set(await as(...areas))
+            .send({ mode: 'both', targetEntity: 'cyclist', year: YEAR, filters: { search }, message: 'Hi {firstName}', subject: 'Hi' })).body;
+        const small = await preview('AMH1', 'messages');
+        expect(small.sampleRecipients).toMatchObject([{ name: 'Abena Amhara', phone: '*****111', email: 'a****@test.local', compiledMessage: 'Hi Abena' }]);
+        expect((await preview('AMH1', 'messages', 'registrations')).sampleRecipients).toMatchObject([{ phone: '254712000111', email: 'amh@test.local' }]);
+        const byId = async (...areas: Area[]) => (await get(`/registrations/counts?search=ID-AMH&year=${YEAR}`, await as(...areas))).body.totals.riders;
+        expect([await byId('messages'), await byId('registrations')]).toEqual([0, 4]);
+        expect((await preview('ID-AMH', 'messages')).recipientsCount).toBe(0);
     });
 });

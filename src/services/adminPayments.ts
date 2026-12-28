@@ -183,8 +183,8 @@ const FOUND = 10;
 /** Riders by the search of the Registrations list, with what is still to be paid for each: the entry (or their share) and a hire bike booked on its own. */
 export async function ridersToPay(search: string, year: number) {
     const riders = await prisma.registration.findMany({
-        where: { AND: [registrationWhere({ search, year }), { status: { not: 'CANCELLED' } }] },
-        // UNPAID is the first status: who still has to pay is among the ones shown.
+        where: { AND: [registrationWhere({ search, year, withoutId: true })] },
+        // UNPAID is the first status and CANCELLED the last: who still has to pay is among the ones shown.
         orderBy: [{ status: 'asc' }, ...registrationOrder({ sort: 'name' })], take: FOUND,
         select: { id: true, firstName: true, lastName: true, bibNumber: true, teamName: true, status: true, registrationGroup: true, bikeHire: { select: { id: true, status: true, amount: true } } },
     });
@@ -193,6 +193,6 @@ export async function ridersToPay(search: string, year: number) {
         teamName: entry?.teamName ?? r.teamName,
         due: entry ? await dueFor(entry, r.id) : null,
         // With an unpaid entry the bike is part of what is due.
-        bike: bikeHire?.status === 'PENDING' && r.status !== 'UNPAID' ? { id: bikeHire.id, amountKes: Math.round(bikeHire.amount) } : null,
+        bike: bikeHire?.status === 'PENDING' && !['UNPAID', 'CANCELLED'].includes(r.status) ? { id: bikeHire.id, amountKes: Math.round(bikeHire.amount) } : null,
     })));
 }

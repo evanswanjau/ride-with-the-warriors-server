@@ -70,19 +70,22 @@ adminRegistrationsRouter.get('/', requireAdmin, async (req: AuthenticatedRequest
     }
 });
 
+/** The filters; without Registrations the search does not find anyone by ID number. */
+const asked = (req: AuthenticatedRequest) => ({ ...req.query, withoutId: !can(req.admin, 'registrations') });
+
 // How many riders the same query finds, per status, without the riders.
-adminRegistrationsRouter.get('/counts', requireAdmin, async (req, res, next) => {
+adminRegistrationsRouter.get('/counts', requireAdmin, async (req: AuthenticatedRequest, res, next) => {
     try {
-        res.json(await registrationNumbers(req.query));
+        res.json(await registrationNumbers(asked(req)));
     } catch (error) {
         next(error);
     }
 });
 
 // Riders per option of each filter's tick list; takes the same query as the list.
-adminRegistrationsRouter.get('/options', requireAdmin, async (req, res) => {
+adminRegistrationsRouter.get('/options', requireAdmin, async (req: AuthenticatedRequest, res) => {
     try {
-        res.json({ options: await registrationOptions(req.query) });
+        res.json({ options: await registrationOptions(asked(req)) });
     } catch (error) {
         console.error('Admin filter options error:', error);
         res.status(500).json({ error: { code: 'INTERNAL', message: 'Failed to count the filter options' } });

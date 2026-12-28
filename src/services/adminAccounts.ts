@@ -222,9 +222,9 @@ export async function updateAdmin(id: string, change: { role?: AdminRole; areas?
             if (others === 0) throw new AdminAccountError(409, 'LAST_SUPER_ADMIN', 'This is the last active super admin. Make someone else a super admin first.');
         }
 
-        // Someone who was a super admin has no ticks of their own yet.
+        // The ticks of a super admin are every area, so they are not what the person had chosen for them.
         const role = change.role ?? admin.role;
-        const areas = change.areas ?? (admin.areas.length ? undefined : defaultAreas(role));
+        const areas = change.areas ?? (admin.areas.length && (admin.role !== 'super_admin' || role === 'super_admin') ? undefined : defaultAreas(role));
 
         const updated = await tx.admin.update({
             where: { id },

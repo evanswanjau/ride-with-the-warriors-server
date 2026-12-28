@@ -26,7 +26,7 @@ const NOBODY: Where = { id: { in: [] } };
 /* ── Search ─────────────────────────────────────────────────────────── */
 
 /** Every word has to match something, so a full name ("Kiptoo Owino") finds the rider in any order. */
-function searchWhere(search: string): Where[] {
+function searchWhere(search: string, byId: boolean): Where[] {
     return searchTerms(search).map((term): Where => {
         const has = { contains: term, mode: 'insensitive' as const };
         return {
@@ -38,7 +38,7 @@ function searchWhere(search: string): Where[] {
                 { lastName: has },
                 { email: has },
                 { phoneNumber: has },
-                { idNumber: { startsWith: term, mode: 'insensitive' } },
+                ...(byId ? [{ idNumber: { startsWith: term, mode: 'insensitive' as const } }] : []),
                 { registrationGroup: { teamName: has } },
                 { guardianName: has },
                 ...phoneStarts(term).map(start => ({ phoneNumber: { startsWith: start } })),
@@ -88,7 +88,7 @@ function listWhere(q: ListQuery, now: Date, without?: Ticked | 'status'): Where 
     const and: Where[] = [];
     const year = yearParam(q.year);
     if (year) and.push({ eventYear: year });
-    if (q.search) and.push(...searchWhere(String(q.search)));
+    if (q.search) and.push(...searchWhere(String(q.search), q.withoutId !== true));
 
     and.push(...createdWhere(q));
     // ?bib=true: only riders who have a bib number, for the Bibs page and its PDF.
@@ -112,6 +112,7 @@ function listWhere(q: ListQuery, now: Date, without?: Ticked | 'status'): Where 
 /** Riders not paid for over 7 days, as the list's `late=true` finds them. */
 export const lateRiders = (year: number | undefined) => prisma.registration.count({ where: listWhere({ year, late: 'true' }, new Date()) });
 
+/** `withoutId: true`: the search does not look at ID numbers, for someone who may not open the riders. */
 export const registrationWhere = (q: ListQuery): Where => listWhere(q, new Date());
 
 /** ?sort=name | amount | registered | bib | category with ?dir=asc | desc; newest first by default. A team stays together, captain first. */

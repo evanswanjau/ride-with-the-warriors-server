@@ -126,7 +126,7 @@ export function mayAsk(admin: { role: string; areas: string[] }, method: string,
 /** Every name an amount, a payment or a payment code has in an answer. */
 export const MONEY_KEYS: ReadonlySet<string> = new Set([
     'amount', 'amountKes', 'totalAmount', 'askedKes', 'paidKes', 'unpaidKes', 'refundedKes', 'netKes', 'due', 'price', 'priceKes', 'pricing', 'rafflePrice', 'bikeHirePrice',
-    'revenue', 'registrationRevenue', 'revenueByCircuit', 'money', 'payments', 'hasPayment', 'mpesaCode', 'mpesaReceiptNumber',
+    'revenue', 'registrationRevenue', 'revenueByCircuit', 'money', 'payments', 'hasPayment', 'mpesaCode', 'mpesaReceiptNumber', 'paymentDetails',
 ]);
 
 /** The same answer without any of them, however deep. */

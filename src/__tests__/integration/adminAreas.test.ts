@@ -66,7 +66,7 @@ describe.skipIf(!hasDb)('Admin areas', () => {
 
         const up = await request.patch(`${API}/admins/${admin.id}`).set(boss.headers).send({ role: 'super_admin' });
         expect(up.body.admin.areas).toEqual([...AREAS]);
-        const { admin: second } = await adminWith('super_admin', []);
+        const { admin: second } = await adminWith('super_admin', [...AREAS]);
         const down = await request.patch(`${API}/admins/${second.id}`).set(boss.headers).send({ role: 'admin' });
         expect(down.body.admin.areas).toEqual(['checkin', 'bikes', 'registrations', 'money']);
     });
