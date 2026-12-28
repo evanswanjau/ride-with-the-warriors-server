@@ -8,11 +8,13 @@
  * POST /api/v1/admin/notifications/process    run the worker now (admin)
  *
  * Payloads are not returned in the list (they hold full messages); see one row by id.
+ * A text can name an amount, so without the Money area the row comes without it.
  * A link that opens something without a password is never shown, to any admin.
  */
 import { Router } from 'express';
 import { prisma } from '../../storage/prisma.js';
-import { requireAdmin } from '../../middleware/auth.js';
+import { can } from '../../services/adminAreas.js';
+import { requireAdmin, type AuthenticatedRequest } from '../../middleware/auth.js';
 import { hideLinks, processOutbox, retryAllFailed, retryNotification } from '../../services/outbox.js';
 
 export const adminNotificationsRouter = Router();
@@ -59,11 +61,11 @@ adminNotificationsRouter.get('/summary', requireAdmin, async (_req, res, next) =
     }
 });
 
-adminNotificationsRouter.get('/:id', requireAdmin, async (req, res, next) => {
+adminNotificationsRouter.get('/:id', requireAdmin, async (req: AuthenticatedRequest, res, next) => {
     try {
         const n = await prisma.notification.findUnique({ where: { id: req.params.id } });
         if (!n) return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Notification not found' } });
-        res.json({ notification: { ...n, payload: hideLinks(n.payload) } });
+        res.json({ notification: { ...n, payload: can(req.admin, 'money') ? hideLinks(n.payload) : null } });
     } catch (err) {
         next(err);
     }

@@ -35,8 +35,8 @@ function searchWhere(search: unknown): Where[] {
     });
 }
 
-/** Takes year, search and status. */
-export async function bikeHireList(q: ListQuery, skip: number, take: number) {
+/** Takes year, search and status. `contacts`: with the rider's phone and email. */
+export async function bikeHireList(q: ListQuery, skip: number, take: number, contacts: boolean) {
     const year = yearParam(q.year);
     const statuses = listOf(q.status).map(s => s.toUpperCase());
     const everyTab: Where = { AND: [year ? { eventYear: year } : {}, ...searchWhere(q.search)] };
@@ -46,7 +46,7 @@ export async function bikeHireList(q: ListQuery, skip: number, take: number) {
             where, skip, take,
             select: {
                 id: true, registrationId: true, bikeType: true, status: true, amount: true, createdAt: true,
-                registration: { select: { firstName: true, lastName: true, email: true, phoneNumber: true, bibNumber: true, status: true } },
+                registration: { select: { firstName: true, lastName: true, email: contacts, phoneNumber: contacts, bibNumber: true, status: true } },
                 _count: { select: { payments: true } },
             },
             orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
@@ -65,9 +65,9 @@ export async function bikeHireList(q: ListQuery, skip: number, take: number) {
 /**
  * Sets a hire's status. The check-in desk marks the same bike as given, so its mark follows:
  * handed over here is given there, and back to paid or not paid takes the mark away.
- * Null when there is no such hire.
+ * Null when there is no such hire. `mayMarkPaid`: only then may it go from not paid to paid or back.
  */
-export async function setBikeHireStatus(id: string, status: BikeHireStatus, by: string, now = new Date()) {
+export async function setBikeHireStatus(id: string, status: BikeHireStatus, by: string, mayMarkPaid: boolean, now = new Date()) {
     const hire = await prisma.bikeHire.findUnique({ where: { id }, select: { registrationId: true, eventYear: true, status: true, amount: true, registration: { select: { status: true, registrationGroupId: true } } } });
     if (!hire) return null;
     if (status === 'CANCELLED') {
@@ -83,6 +83,7 @@ export async function setBikeHireStatus(id: string, status: BikeHireStatus, by: 
         const [locked] = await tx.$queryRaw<{ status: string }[]>`SELECT "status" FROM "BikeHire" WHERE "id" = ${id} FOR UPDATE`;
         const was = locked?.status;
         if (was === 'CANCELLED') throw new DraftError(409, 'BIKE_CANCELLED', 'This hire was cancelled. The rider can book a bike again.');
+        if (!mayMarkPaid && (was === 'PENDING') !== (status === 'PENDING')) throw new DraftError(403, 'FORBIDDEN', was === 'PENDING' ? 'Not paid. Send them to someone with Money.' : 'Only someone with Money can set a bike back to not paid.');
         if (HANDED_OVER.includes(status)) {
             const marks = await tx.riderCheckIn.findUnique({ where: { registrationId }, select: { bikeGivenAt: true } });
             // The first hand-over keeps its time and who did it.

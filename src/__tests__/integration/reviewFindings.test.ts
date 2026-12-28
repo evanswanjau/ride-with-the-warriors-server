@@ -104,7 +104,7 @@ describe.skipIf(!process.env.DATABASE_URL)('found by the last review', () => {
             const { s, entry, riders } = await paidTeam(false);
             const hire = await prisma.bikeHire.create({ data: { registrationId: riders[0].id, eventYear: 2026, status: 'PAID', amount: 1500 } });
             const paid = await prisma.payment.create({ data: { purpose: 'BIKE_HIRE', bikeHireId: hire.id, registrationId: riders[0].id, registrationGroupId: entry.id, amount: 1500, status: 'PAID', checkoutRequestId: randomUUID(), phone: '254700000001' } });
-            await setBikeHireStatus(hire.id, 'CANCELLED', 'a@example.com');
+            await setBikeHireStatus(hire.id, 'CANCELLED', 'a@example.com', true);
             const event = await currentEvent();
             const next = await addBike(riders[0].id, entry.id, false, event, s.accountId);
             expect(next.status).toBe('PENDING');
@@ -113,7 +113,7 @@ describe.skipIf(!process.env.DATABASE_URL)('found by the last review', () => {
         it('two admins marking one hire paid together record its cash once', async () => {
             const { riders } = await paidTeam(false);
             const hire = await prisma.bikeHire.create({ data: { registrationId: riders[0].id, eventYear: 2026, status: 'PENDING', amount: 1500 } });
-            await Promise.all(['a@example.com', 'b@example.com', 'c@example.com'].map(by => setBikeHireStatus(hire.id, 'PAID', by)));
+            await Promise.all(['a@example.com', 'b@example.com', 'c@example.com'].map(by => setBikeHireStatus(hire.id, 'PAID', by, true)));
             expect(await prisma.payment.count({ where: { bikeHireId: hire.id, status: 'PAID' } })).toBe(1);
         });
     });

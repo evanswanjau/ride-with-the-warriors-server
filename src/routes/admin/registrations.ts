@@ -2,6 +2,7 @@ import { Router, type Response } from 'express';
 import { currentEvent } from '../../services/events.js';
 import { prisma } from '../../storage/prisma.js';
 import { z } from 'zod';
+import { can } from '../../services/adminAreas.js';
 import { requireAdmin, AuthenticatedRequest } from '../../middleware/auth.js';
 import { writeAudit } from '../../middleware/adminAudit.js';
 import { getRider, OLD_RIDER_COLUMNS, setEntryStatus } from '../../services/registrations/entries.js';
@@ -21,9 +22,12 @@ import { militaryEntries } from '../../services/registrations/militaryEntries.js
 
 export const adminRegistrationsRouter = Router();
 
+/** The order by amount says who paid most, so without Money it is the usual order. */
+const sortFor = (req: AuthenticatedRequest) => (req.query.sort === 'amount' && !can(req.admin, 'money') ? { ...req.query, sort: undefined, dir: undefined } : req.query);
+
 // Registrations with pagination, search, filters and sorting (services/registrations/adminList.ts).
 // ?year=2026 limits the list to one event; every year by default.
-adminRegistrationsRouter.get('/', requireAdmin, async (req, res) => {
+adminRegistrationsRouter.get('/', requireAdmin, async (req: AuthenticatedRequest, res) => {
     try {
         const page = Number(req.query.page) || 1;
         const limit = Number(req.query.limit) || 20;
@@ -36,7 +40,7 @@ adminRegistrationsRouter.get('/', requireAdmin, async (req, res) => {
                 where: registrationWhere(req.query),
                 skip,
                 take: limit,
-                orderBy: registrationOrder(req.query),
+                orderBy: registrationOrder(sortFor(req)),
                 omit: OLD_RIDER_COLUMNS,
                 include: { registrationGroup: { select: { pricing: true, classifications: true } } },
             }),
@@ -63,6 +67,15 @@ adminRegistrationsRouter.get('/', requireAdmin, async (req, res) => {
     } catch (error) {
         console.error('Admin Fetch error:', error);
         res.status(500).json({ error: { code: 'INTERNAL', message: 'Failed to fetch registrations' } });
+    }
+});
+
+// How many riders the same query finds, per status, without the riders.
+adminRegistrationsRouter.get('/counts', requireAdmin, async (req, res, next) => {
+    try {
+        res.json(await registrationNumbers(req.query));
+    } catch (error) {
+        next(error);
     }
 });
 
@@ -248,7 +261,7 @@ adminRegistrationsRouter.get('/military', requireAdmin, action(async (req, res) 
 }));
 
 adminRegistrationsRouter.get('/:id/history', requireAdmin, action(async (req, res) => {
-    res.json(await registrationHistory(req.params.id));
+    res.json(await registrationHistory(req.params.id, can(req.admin, 'money')));
 }));
 
 // One rider with everyone in their entry, for the rider page and the cancel window.

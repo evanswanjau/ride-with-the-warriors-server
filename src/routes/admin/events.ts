@@ -16,7 +16,8 @@
 import { Router, type Response } from 'express';
 import { z } from 'zod';
 import { prisma } from '../../storage/prisma.js';
-import { requireAdmin } from '../../middleware/auth.js';
+import { can } from '../../services/adminAreas.js';
+import { requireAdmin, type AuthenticatedRequest } from '../../middleware/auth.js';
 import { zodToApiError } from '../../validation/zodError.js';
 import { currentEvent, pickCurrent, publicEvent, raffleOpen, registrationOpen, type EventRow } from '../../services/events.js';
 import { readiness } from '../../services/readiness.js';
@@ -85,7 +86,7 @@ const NO_DATE = { error: { code: 'NO_DATE', message: 'Set the ride date first. A
 const notFound = (res: Response, year: number) =>
     res.status(404).json({ error: { code: 'NOT_FOUND', message: `There is no ${year} event.` } });
 
-adminEventsRouter.get('/', async (_req, res, next) => {
+adminEventsRouter.get('/', async (req: AuthenticatedRequest, res, next) => {
     try {
         const [events, counts] = await Promise.all([
             prisma.event.findMany({ orderBy: { year: 'desc' } }),
@@ -93,6 +94,11 @@ adminEventsRouter.get('/', async (_req, res, next) => {
         ]);
         const countByYear = new Map(counts.map(c => [c.eventYear, c._count]));
         const current = pickCurrent(events);
+        // The year menu is on every page; dates, prices and limits are for who sets them.
+        if (!can(req.admin, 'events')) {
+            const limit = can(req.admin, 'registrations');
+            return res.json({ events: events.map(e => ({ year: e.year, name: e.name, date: publicEvent(e).date, current: e === current, ...(limit ? { riderCap: e.riderCap } : {}) })) });
+        }
         res.json({ events: events.map(e => adminView(e, countByYear.get(e.year) ?? 0, e === current)) });
     } catch (err) {
         next(err);

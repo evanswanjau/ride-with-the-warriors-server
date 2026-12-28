@@ -122,3 +122,16 @@ export function mayAsk(admin: { role: string; areas: string[] }, method: string,
     if (!rule || rule.superOnly) return false;
     return can(admin, ...(rule.all ?? [])) && (!rule.any || rule.any.some(a => can(admin, a)));
 }
+
+/** Every name an amount, a payment or a payment code has in an answer. */
+export const MONEY_KEYS: ReadonlySet<string> = new Set([
+    'amount', 'amountKes', 'totalAmount', 'askedKes', 'paidKes', 'unpaidKes', 'refundedKes', 'netKes', 'due', 'price', 'priceKes', 'pricing', 'rafflePrice', 'bikeHirePrice',
+    'revenue', 'registrationRevenue', 'revenueByCircuit', 'money', 'payments', 'hasPayment', 'mpesaCode', 'mpesaReceiptNumber',
+]);
+
+/** The same answer without any of them, however deep. */
+export const withoutMoney = (body: unknown): unknown =>
+    body === undefined ? body : JSON.parse(JSON.stringify(body, (key, value) => (MONEY_KEYS.has(key) ? undefined : value)));
+
+/** Events and pricing is where the public prices are set, so its own answers keep them. */
+export const hidesMoney = (admin: { role: string; areas: string[] }, path: string): boolean => !can(admin, 'money') && !/^\/events(\/|$)/i.test(path);

@@ -245,8 +245,11 @@ export async function riderWithEntry(id: string) {
     };
 }
 
-/** Refund notes and the audit trail for a rider's entry, newest first, for the detail drawer. */
-export async function registrationHistory(id: string) {
+/** What was done with money; the notes and reasons in these rows name amounts. */
+const MONEY_ACTIONS = ['refund-note', 'pay-share'];
+
+/** Refund notes and the audit trail for a rider's entry, newest first. `money`: with what was done with money. */
+export async function registrationHistory(id: string, money: boolean) {
     const rider = await getRider(id);
     if (!rider) throw notFound();
     const entryId = rider.registrationGroupId;
@@ -254,9 +257,9 @@ export async function registrationHistory(id: string) {
         ? (await prisma.registration.findMany({ where: { registrationGroupId: entryId }, select: { id: true } })).map(r => r.id)
         : [id];
     const [notes, audit] = await Promise.all([
-        entryId ? prisma.refundNote.findMany({ where: { registrationGroupId: entryId }, orderBy: { createdAt: 'desc' }, take: 50 }) : [],
+        entryId && money ? prisma.refundNote.findMany({ where: { registrationGroupId: entryId }, orderBy: { createdAt: 'desc' }, take: 50 }) : [],
         prisma.adminAuditLog.findMany({
-            where: { entityId: { in: [...riderIds, ...(entryId ? [entryId] : [])] } },
+            where: { entityId: { in: [...riderIds, ...(entryId ? [entryId] : [])] }, ...(money ? {} : { NOT: MONEY_ACTIONS.map(a => ({ action: { contains: a } })) }) },
             select: { id: true, createdAt: true, adminEmail: true, action: true, entityId: true, details: true },
             orderBy: { createdAt: 'desc' },
             take: 50,

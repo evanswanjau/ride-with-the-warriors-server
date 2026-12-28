@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { areasOf, type Area } from '../services/adminAreas.js';
 import { prisma } from '../storage/prisma.js';
-import { mayAsk } from './adminAccess.js';
+import { hidesMoney, mayAsk, withoutMoney } from './adminAccess.js';
 
 export interface AuthenticatedRequest extends Request {
     admin?: {
@@ -36,6 +36,10 @@ export function minimumRoleFor(method: string): AdminRole {
     if (m === 'DELETE') return 'super_admin';
     return 'admin';
 }
+
+/** The account has not the areas for this. */
+export const noAccess = (res: Response) =>
+    res.status(403).json({ error: { code: 'FORBIDDEN', message: 'You do not have access to this. Ask the super admin.' } });
 
 const ADMIN_BASE = /^\/api\/v1\/admin/i;
 
@@ -85,8 +89,14 @@ export async function requireAdmin(req: AuthenticatedRequest, res: Response, nex
         if (!isAuthRoute && roleRank(session.admin.role) < RANK[needed]) {
             return forbidden(res, needed);
         }
-        if (!isAuthRoute && !mayAsk(req.admin, req.method, `${req.baseUrl ?? ''}${req.path ?? ''}`.replace(ADMIN_BASE, ''))) {
-            return res.status(403).json({ error: { code: 'FORBIDDEN', message: 'You do not have access to this. Ask the super admin.' } });
+        const path = `${req.baseUrl ?? ''}${req.path ?? ''}`.replace(ADMIN_BASE, '');
+        if (!isAuthRoute && !mayAsk(req.admin, req.method, path)) {
+            return noAccess(res);
+        }
+        // One place for every answer, so a page cannot forget it. Files and streams see to it themselves.
+        if (hidesMoney(req.admin, path)) {
+            const json = res.json.bind(res);
+            res.json = (body: unknown) => json(withoutMoney(body));
         }
         next();
     } catch (error) {
