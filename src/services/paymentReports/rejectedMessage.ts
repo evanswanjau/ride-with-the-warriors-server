@@ -1,7 +1,7 @@
 /** The SMS and email a rider gets when an admin could not confirm the payment they reported. */
 import type { PaymentReport } from '../../generated/client/index.js';
 import { normalizeEmail, normalizePhone } from '../../utils/identity.js';
-import { EMAIL_FROM, SUPPORT_EMAIL, escapeHtml, getEmailTemplate, mailEvent } from '../emailLayout.js';
+import { EMAIL_FROM, SUPPORT_EMAIL, escapeHtml, getEmailTemplate, mailEvent, renderText } from '../emailLayout.js';
 import { enqueue, serializeMail } from '../outbox.js';
 import { smsService } from '../smsService.js';
 import { senderOf } from './sender.js';
@@ -26,7 +26,7 @@ export async function tellRejected(report: PaymentReport): Promise<void> {
                 channel: 'EMAIL', recipient: email, template: 'email:payment-report-rejected', dedupeKey: `email:${key}`,
                 payload: serializeMail({
                     from: EMAIL_FROM, to: email, subject: `We could not confirm your payment — ${event.name}`, text: all,
-                    html: getEmailTemplate(`<p style="margin: 0; font-size: 15px; line-height: 1.6;">${escapeHtml(all)}</p>`, 'Payment not confirmed', escapeHtml(text), event),
+                    html: getEmailTemplate(renderText(escapeHtml(all)), 'Payment not confirmed', escapeHtml(text), event),
                 }),
             });
         }

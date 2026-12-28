@@ -9,7 +9,7 @@ import { prisma } from '../../storage/prisma.js';
 import { enqueue, serializeMail } from '../outbox.js';
 import { DraftError } from './draftError.js';
 import { smsService } from '../smsService.js';
-import { EMAIL_FROM, WEBSITE_URL, escapeHtml, getEmailTemplate, renderButton } from '../emailLayout.js';
+import { EMAIL_FROM, WEBSITE_URL, escapeHtml, getEmailTemplate, renderButton, renderText } from '../emailLayout.js';
 
 /** A link token (shown once, in the message) and the hash that is stored. */
 export function newToken(bytes = 16): { token: string; hash: string } {
@@ -80,7 +80,7 @@ export async function queueLinkMessage(m: LinkMessage): Promise<('SMS' | 'EMAIL'
         used.push('SMS');
     }
     if (m.email) {
-        const content = `<p style="margin: 0 0 18px; font-size: 15px; line-height: 1.6;">${escapeHtml(m.body)}</p>${renderButton(m.link, m.button)}`;
+        const content = `${renderText(escapeHtml(m.body))}${renderButton(m.link, m.button)}`;
         await enqueue({
             channel: 'EMAIL', recipient: m.email, template: `email:${m.template}`, dedupeKey: `email:${m.dedupeKey}`, meta,
             payload: serializeMail({ from: EMAIL_FROM, to: m.email, subject: m.subject, text: `${m.body}\n\n${m.link}`, html: getEmailTemplate(content, m.heading, m.heading) }),

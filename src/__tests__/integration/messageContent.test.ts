@@ -7,7 +7,7 @@ import { randomUUID } from 'crypto';
 import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
 import { prisma } from '../../storage/prisma.js';
 import { clearPricingCache } from '../../services/pricing.js';
-import { sendContactChangedEmail, sendEmail, sendOtpEmail } from '../../services/emailService.js';
+import { sendBulkCustomEmail, sendContactChangedEmail, sendEmail, sendOtpEmail } from '../../services/emailService.js';
 import { getRaffleConfirmationEmail, getRafflePaymentReminderEmail, getTemplatePreview } from '../../services/emailTemplates.js';
 import { mailEvent } from '../../services/emailLayout.js';
 import { ticketWords } from '../../services/pdfService.js';
@@ -24,7 +24,7 @@ const rider = (over: object = {}) => ({
 });
 const lastMail = async (template = 'email:confirmation') => {
     const n = await prisma.notification.findFirstOrThrow({ where: { template }, orderBy: { createdAt: 'desc' } });
-    return n.payload as { subject: string; html: string };
+    return n.payload as { subject: string; html: string; text?: string };
 };
 
 describe.skipIf(!process.env.DATABASE_URL)('what messages say', () => {
@@ -86,6 +86,18 @@ describe.skipIf(!process.env.DATABASE_URL)('what messages say', () => {
         await request.post('/api/v1/admin/admins/invites').set(headers).send({ email: `${uniq()}@test.local`, name: LINK, role: 'viewer' });
         expect((await lastMail('email:admin-invite')).html).not.toContain(LINK);
         expect(getTemplatePreview('confirmation', event)).toContain('Ride With The Warriors 2027');
+    });
+
+    it("an admin's own message has the shared look, with their words as written", async () => {
+        await sendBulkCustomEmail([{ email: 'a@example.com', subject: 'Route & parking', message: `Hi Ada,\nThe route changed. ${LINK}`, dedupeKey: uniq() }]);
+        const { subject, html, text } = await lastMail('email:bulk');
+        expect(subject).toBe('Route & parking');
+        expect(text).toBe(`Hi Ada,\nThe route changed. ${LINK}`);
+        expect(html).toContain('Hi Ada,<br>The route changed.');
+        expect(html).toContain('KDF Airborne Fraternity');
+        expect(html).not.toContain(LINK);
+        // It also goes to people who did none of these.
+        expect(html).not.toContain('You received this because');
     });
 
     it('raffle tickets carry the year and the draw day', async () => {
