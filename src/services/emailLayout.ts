@@ -347,11 +347,14 @@ function renderFooter(title: string): string {
 /**
  * `content`, `title` and `preheaderText` are HTML: escape what people typed.
  * `why` is the line at the very end; the admin's own messages go to others too, so they leave it out.
+ * `unsubscribeUrl` adds an "Unsubscribe" link there: news messages carry one.
  */
-export function getEmailTemplate(content: string, title: string, preheaderText = '', event?: MailEvent, why = 'You received this because you registered, bought a ticket or contacted us.'): string {
+export function getEmailTemplate(content: string, title: string, preheaderText = '', event?: MailEvent, why = 'You received this because you registered, bought a ticket or contacted us.', unsubscribeUrl?: string): string {
   const heading = escapeHtml(event?.name ?? 'Ride With The Warriors');
   const when = event?.date ? longDate(event.date) : '';
   const line = escapeHtml([when, event?.location].filter(Boolean).join(' • '));
+  const unsubscribe = unsubscribeUrl ? renderLink(escapeHtml(unsubscribeUrl), 'Unsubscribe') : '';
+  const smallPrint = [why, unsubscribe].filter(Boolean).join(' ');
   // The fonts have a <style> of their own: a mail app that refuses @import drops only that one.
   // Outlook shows Times New Roman for a web font it does not have, so it is told what to use.
   return `<!DOCTYPE html>
@@ -423,7 +426,7 @@ export function getEmailTemplate(content: string, title: string, preheaderText =
           </tr>
 ${renderFooter(heading)}
         </table>
-        ${why ? `<p style="max-width: 560px; margin: 16px auto 0; font-family: ${SANS}; font-size: 13px; line-height: 1.5; text-align: center; color: ${C.muted};">${why}</p>` : ''}
+        ${smallPrint ? `<p style="max-width: 560px; margin: 16px auto 0; font-family: ${SANS}; font-size: 13px; line-height: 1.5; text-align: center; color: ${C.muted};">${smallPrint}</p>` : ''}
         <!--[if mso]></td></tr></table><![endif]-->
       </td>
     </tr>
