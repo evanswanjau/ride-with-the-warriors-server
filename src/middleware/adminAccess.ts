@@ -56,6 +56,8 @@ export const ACCESS: readonly (readonly [methods: string, path: string, rule: Ru
     ['GET', '/payments/reconciliation', needs('money')],
     ['GET', '/payments/flags', needs('money')],
     ['GET', '/payments/unmatched', needs('money')],
+    ['GET', '/payments/reports', needs('money')],
+    ['POST', '/payments/reports/:id/:decision', needs('money')],
     ['POST', '/payments/reconcile', needs('money')],
     ['POST', '/payments/match', needs('money')],
     ['POST', '/payments/record', needs('money')],

@@ -9,6 +9,7 @@ import cron from 'node-cron';
 import { cleanupExpiredLogins } from './cleanup.js';
 import { cleanupNotifications, processOutbox } from './outbox.js';
 import { expireStalePayments, finishPaidItems } from './payments.js';
+import { closePaidReports } from './paymentReports/open.js';
 import { reconcilePayments } from './reconciliation.js';
 import { runReminders } from './reminderScheduler.js';
 import { smsService } from './smsService.js';
@@ -16,12 +17,13 @@ import { messagingDisabled } from '../utils/messaging.js';
 
 export const TIME_ZONE = 'Africa/Nairobi';
 
-/** Every minute: finish paid items a stopped server left half done, then send queued messages. */
+/** Every minute: finish paid items a stopped server left half done, close reports of paid items, then send queued messages. */
 export async function runMinuteJobs() {
-    // One failing job must not hold up the other: messages still go out.
+    // One failing job must not hold up the others: messages still go out.
     const finished = await finishPaidItems().catch(err => { console.error('[Jobs] finishing paid items failed:', err); return 0; });
+    const reportsClosed = await closePaidReports().catch(err => { console.error('[Jobs] closing payment reports failed:', err); return 0; });
     const outbox = await processOutbox();
-    return { finished, outbox };
+    return { finished, reportsClosed, outbox };
 }
 
 /** Every five minutes: ask the bank about payments without an answer. */

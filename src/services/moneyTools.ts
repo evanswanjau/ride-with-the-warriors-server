@@ -42,11 +42,11 @@ async function targetOf(item: PaidItem): Promise<PaymentTarget> {
         if (!rider || !entry) throw notFound('Registration');
         if (entry.status === 'UNPAID') {
             if (isSplit(entry)) {
-                await fixTeam(entry);
+                await fixTeam(entry, true);
                 return { purpose: 'REGISTRATION', entryId: entry.id, registrationId: rider.id, riderShare: true };
             }
             const event = await eventForYear(entry.eventYear);
-            const missing = await missingForPayment(await freshDraft(entry, event), event);
+            const missing = await missingForPayment(await freshDraft(entry, event, true), event);
             if (missing.length) throw new MoneyError(409, 'ENTRY_INCOMPLETE', `This entry is not complete yet. ${missing[0].message}`);
         }
         return { purpose: 'REGISTRATION', entryId: entry.id, registrationId: rider.id };
@@ -80,6 +80,8 @@ export async function recordHandPayment(input: HandPayment, by: string): Promise
     try {
         target = await targetOf(input);
     } catch (err) {
+        // The draft's own words for a fresh prompt are for the rider ("complete it on your phone").
+        if (err instanceof DraftError && err.code === 'PAYMENT_IN_PROGRESS') throw new MoneyError(...REFUSED.busy);
         if (err instanceof DraftError) throw new MoneyError(err.status, err.code, err.message);
         throw err;
     }

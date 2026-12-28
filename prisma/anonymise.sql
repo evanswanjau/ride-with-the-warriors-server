@@ -223,7 +223,7 @@ UPDATE "EventFeedback" SET
 
 -- Logs, queued messages, links and credentials carry personal data or secrets: drop them.
 -- The queue (Notification) must be empty so no worker can ever send a copied message.
-TRUNCATE "SmsLog", "ShortLink", "OtpCode", "UserSession", "AdminSession", "Notification", "AdminAuditLog", "AdminInvite", "Enquiry", "UnmatchedCallback";
+TRUNCATE "SmsLog", "ShortLink", "OtpCode", "UserSession", "AdminSession", "Notification", "AdminAuditLog", "AdminInvite", "Enquiry", "UnmatchedCallback", "PaymentReport";
 DELETE FROM "Admin";
 
 COMMIT;

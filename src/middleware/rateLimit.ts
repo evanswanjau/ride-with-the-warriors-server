@@ -114,6 +114,13 @@ export const payPageLimiter = limiter({ windowMs: 15 * MINUTE, max: 3000, what: 
 export const promptIpLimiter = limiter({ windowMs: 15 * MINUTE, max: 200, what: CONNECTION });
 export const promptLimiter = limiter({ windowMs: 15 * MINUTE, max: 10, what: 'Too many M-Pesa prompts for this phone', who: bodyContact('phoneNumber'), notCounted: 409 });
 
+/** "I paid, but got no confirmation": 10 per hour per account, pay link or donation. */
+export const reportIpLimiter = limiter({ windowMs: 15 * MINUTE, max: 200, what: CONNECTION });
+export const reportLimiter = limiter({
+  windowMs: HOUR, max: 10, what: 'Too many payment details sent',
+  who: (req) => account(req) ?? String(req.body?.payToken ?? req.body?.donationId ?? ipKey(req)),
+});
+
 /** New donations: 20 per 15 minutes per email. */
 export const donationIpLimiter = limiter({ windowMs: 15 * MINUTE, max: 200, what: CONNECTION });
 export const donationLimiter = limiter({ windowMs: 15 * MINUTE, max: 20, what: 'Too many donation attempts', who: bodyContact('email') });

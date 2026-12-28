@@ -19,6 +19,7 @@ import { LOCKED_TX } from '../numbering.js';
 import { eventForYear } from '../events.js';
 import { IN_FLIGHT_MS } from '../payments.js';
 import { holdRiderPlace, releaseRiderPlace } from '../riderCap.js';
+import { reportFor } from '../paymentReports/open.js';
 import { amountDue } from './entries.js';
 import { DraftError } from './drafts.js';
 import { priceDraft } from './draftPricing.js';
@@ -65,12 +66,12 @@ export async function dueFor(entry: RegistrationGroup, riderId: string): Promise
  * Fixes the team and shares the price out (once). Refuses an entry that is not a team paying
  * rider by rider, is not complete, is free, or has a whole-team prompt out or paid.
  */
-export async function fixTeam(stored: RegistrationGroup): Promise<RegistrationGroup> {
+export async function fixTeam(stored: RegistrationGroup, byHand = false): Promise<RegistrationGroup> {
     if (!isSplit(stored)) throw new DraftError(409, 'NOT_SPLIT', 'The captain pays for this team. Choose "Each rider pays for themselves" first.');
     if (stored.status !== 'UNPAID') throw new DraftError(409, 'ALREADY_PAID', 'This entry is already paid.');
     if (stored.splitStartedAt) return stored;
     const event = await eventForYear(stored.eventYear);
-    const entry = await freshDraft(stored, event);
+    const entry = await freshDraft(stored, event, byHand);
     const missing = await missingForPayment(entry, event);
     if (missing.length) throw new DraftError(409, 'ENTRY_INCOMPLETE', missing[0].message, { missing });
     const total = amountDue(entry);
@@ -203,7 +204,10 @@ export async function sharePage(token: string) {
     const rider = await riderByToken(token);
     const entry = rider?.registrationGroup;
     if (!rider || !entry) return null;
-    const [event, failure] = await Promise.all([eventForYear(entry.eventYear), shareFailure(rider)]);
+    const [event, failure, paymentReport] = await Promise.all([
+        eventForYear(entry.eventYear), shareFailure(rider),
+        rider.status === 'UNPAID' ? reportFor({ purpose: 'REGISTRATION', entryId: entry.id, registrationId: rider.id, riderShare: true }) : null,
+    ]);
     return {
         status: rider.status,
         eventYear: entry.eventYear,
@@ -214,6 +218,7 @@ export async function sharePage(token: string) {
         amount: rider.amountKes ?? 0,
         currency: 'KES',
         ...failure,
+        paymentReport,
         share: true,
         riders: [{ firstName: rider.firstName, category: rider.category, bibNumber: rider.bibNumber }],
     };

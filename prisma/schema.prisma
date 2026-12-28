@@ -923,3 +923,50 @@ model Enquiry {
 
   @@index([doneAt, createdAt])
 }
+
+/// "I paid, but got no confirmation": what a rider sent about an M-Pesa payment we never heard of
+/// (services/paymentReports). It never pays anything itself; approving it records a Payment.
+/// The item is named the same way as on Payment. No links: the report outlives a deleted item.
+model PaymentReport {
+  id                  String              @id @default(uuid())
+  /// The item as one word, e.g. "entry:<id>". One OPEN report per item: a partial unique index in
+  /// migration 20261228150000 (Prisma cannot describe it here).
+  itemKey             String
+  purpose             String // REGISTRATION | RAFFLE | DONATION | BIKE_HIRE
+  registrationGroupId String?
+  registrationId      String?
+  /// Only registrationId's share of a team paying rider by rider.
+  riderShare          Boolean             @default(false)
+  raffleTicketIds     String[]
+  donationId          String?
+  bikeHireId          String?
+  eventYear           Int
+  /// Who sent it, when known. Empty for a rider's own share link and a donation without a login.
+  accountId           String?
+  mpesaCode           String
+  amountKes           Int
+  phone               String
+  note                String?
+  status              PaymentReportStatus @default(OPEN)
+  /// Why it was rejected; the rider reads this.
+  reason              String?
+  decidedAt           DateTime?
+  decidedBy           String?
+  /// The payment that approving it made.
+  paymentId           String?
+  /// Set while an admin's approval is being recorded, so a second one waits its turn.
+  claimedAt           DateTime?
+  createdAt           DateTime            @default(now())
+
+  @@index([status, createdAt])
+  @@index([itemKey, createdAt])
+  @@index([registrationGroupId])
+}
+
+enum PaymentReportStatus {
+  OPEN
+  APPROVED
+  REJECTED
+  /// The item was paid another way.
+  CLOSED
+}

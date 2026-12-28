@@ -8,6 +8,8 @@ import { resolveFlaggedPayment } from '../../services/payments.js';
 import { MoneyError, recordHandPayment, resolveProblem, resolveUnmatched, unmatchedMoney } from '../../services/moneyTools.js';
 import { currentEvent, yearParam } from '../../services/events.js';
 import { pageOf } from '../../services/adminFilters.js';
+import { approveReport, rejectReport, waitingReports } from '../../services/paymentReports/decide.js';
+import { mpesaCode, wholeShillings as amountKes } from '../../validation/money.js';
 import { paymentList, paymentYearWhere, ridersToPay } from '../../services/adminPayments.js';
 
 export const adminPaymentsRouter = Router();
@@ -154,7 +156,6 @@ adminPaymentsRouter.post('/:id/resolve', requireAdmin, async (req: Authenticated
 // ─── Money outside the prompts (src/services/moneyTools.ts) ─────────────────
 
 const note = z.string().trim().min(3, 'Write a short note').max(500);
-const amountKes = z.number({ invalid_type_error: 'Enter the amount in whole shillings', required_error: 'Enter the amount' }).int('Enter the amount in whole shillings').min(1).max(10_000_000);
 /** One of the four: what the money is for. */
 const item = {
     registrationId: z.string().trim().min(1).optional(),
@@ -165,7 +166,7 @@ const item = {
 const oneItem = (v: { registrationId?: string; raffleTicketIds?: string[]; donationId?: string; bikeHireId?: string }) =>
     [v.registrationId, v.raffleTicketIds, v.donationId, v.bikeHireId].filter(Boolean).length === 1;
 const ONE_ITEM = 'Say what the money is for: one entry, raffle tickets, a donation or a bike hire';
-const matchSchema = z.object({ ...item, mpesaCode: z.string().trim().regex(/^[A-Za-z0-9]{8,15}$/, 'Enter the M-Pesa code, like TLS4ABC123'), amountKes, note }).strict().refine(oneItem, ONE_ITEM);
+const matchSchema = z.object({ ...item, mpesaCode, amountKes, note }).strict().refine(oneItem, ONE_ITEM);
 const recordSchema = z.object({ ...item, method: z.enum(['CASH', 'BANK']), reference: z.string().trim().max(60).optional(), amountKes, note }).strict().refine(oneItem, ONE_ITEM);
 const problemSchema = z.object({ action: z.enum(['refunded', 'ok']), note, amountKes: amountKes.optional() }).strict();
 
@@ -207,5 +208,28 @@ adminPaymentsRouter.get('/unmatched', requireAdmin, async (req, res, next) => {
 
 adminPaymentsRouter.post('/unmatched/:id/close', requireAdmin, moneyAction(z.object({ note }).strict(), async (body, req, res) => {
     if (!await resolveUnmatched(req.params.id, req.admin!.email, body.note)) throw new MoneyError(404, 'NOT_FOUND', 'Not found, or already closed');
+    res.json({ ok: true });
+}));
+
+// ─── "I paid, but got no confirmation" (src/services/paymentReports) ────────
+
+/** What riders reported and nobody decided on yet, oldest first. */
+adminPaymentsRouter.get('/reports', requireAdmin, async (_req, res, next) => {
+    try {
+        res.json({ reports: await waitingReports() });
+    } catch (err) {
+        next(err);
+    }
+});
+
+/** Pays the item, with the code and amount from the statement when they differ. */
+adminPaymentsRouter.post('/reports/:id/approve', requireAdmin, moneyAction(z.object({ mpesaCode: mpesaCode.optional(), amountKes: amountKes.optional() }).strict(), async (body, req, res) => {
+    res.status(201).json({ payment: await approveReport(req.params.id, req.admin!.email, body) });
+}));
+
+/** The rider is sent the reason. */
+const reason = z.string({ required_error: 'Write a short reason' }).trim().min(3, 'Write a short reason').max(300, 'Keep the reason under 300 letters');
+adminPaymentsRouter.post('/reports/:id/reject', requireAdmin, moneyAction(z.object({ reason }).strict(), async (body, req, res) => {
+    await rejectReport(req.params.id, req.admin!.email, body.reason);
     res.json({ ok: true });
 }));

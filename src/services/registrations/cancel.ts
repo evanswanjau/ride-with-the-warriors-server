@@ -8,6 +8,7 @@ import type { Prisma } from '../../generated/client/index.js';
 import { prisma } from '../../storage/prisma.js';
 import { eventForYear } from '../events.js';
 import { IN_FLIGHT_MS } from '../payments.js';
+import { hasOpenReport } from '../paymentReports/open.js';
 import { syncRiderModel } from '../backfills/riderModel.js';
 import { RegistrationActionError } from './actionError.js';
 import { tellCancelled } from './cancelMessage.js';
@@ -120,6 +121,7 @@ export async function leaveEntry(accountId: string, entryId: string): Promise<vo
             },
         });
         if (money) throw new RegistrationActionError(409, 'PAYMENT_IN_PROGRESS', 'A payment for this is in progress. Try again in two minutes.');
+        if (await hasOpenReport(tx, { registrationGroupId: entry.id, ...(owner ? {} : { registrationId: { in: leaving.map(r => r.id) } }) })) throw new RegistrationActionError(409, 'PAYMENT_BEING_CHECKED', 'We are checking your payment, so this cannot be cancelled right now.');
         await cancelRows(tx, entry.id, 'rider', leaving.map(r => r.id));
     });
 }
