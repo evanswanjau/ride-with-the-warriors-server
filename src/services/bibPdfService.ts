@@ -5,9 +5,9 @@ import QRCode from 'qrcode';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Static cuts (PDFKit cannot use variable fonts); licence in assets/OFL-bib-fonts.txt.
+// Public Sans: static cuts (PDFKit cannot use variable fonts); licence in assets/OFL-publicsans.txt.
 const asset = (file: string) => path.join(__dirname, '../assets', file);
-const FONT_NUMBER           = asset('Unbounded-Black.ttf');
+const FONT_NUMBER           = asset('BarlowCondensed-Bold.ttf');
 const FONT_BOLD             = asset('PublicSans-Bold.ttf');
 const FONT_EXTRABOLD        = asset('PublicSans-ExtraBold.ttf');
 const FONT_EXTRABOLD_ITALIC = asset('PublicSans-ExtraBoldItalic.ttf');
@@ -26,8 +26,7 @@ const CONT_H = BIB_H - BAND_H - FOOT_H;  // middle content area = 90.5 mm = 256.
 const H_PAD  = px(40);           // footer horizontal padding (mirrors `padding: 0 40px`)
 const QR_BOX = FOOT_H - px(6);   // white square of the QR code: as big as the footer allows
 const TEXT_W = A4_W - H_PAD * 2 - QR_BOX - px(16);  // footer text stops short of the QR code
-const NUM_W  = A4_W - mm(10) * 2;    // the number keeps 10 mm clear on each side
-const NUM_H  = CONT_H * 0.8;         // and a tenth of the middle area above and below
+const NUM_W  = A4_W - mm(2.5) * 2;   // the number never comes closer than 2.5 mm to the bib's edges
 
 /** The parts of PDFKit's internal font object we read for glyph metrics. */
 type PdfKitFont = { unitsPerEm?: number; ascender?: number; capHeight?: number };
@@ -102,14 +101,17 @@ export function registerBibFonts(doc: PDFKit.PDFDocument) {
     doc.registerFont('ExtraBold-Italic', FONT_EXTRABOLD_ITALIC);
 }
 
-/** The largest size (pt) at which a bib number fits the middle of the bib, from its measured width. Leaves that font and size set. */
+/**
+ * Size of a bib number: 300pt up to 4 characters, smaller for longer ones, and smaller still only when
+ * its measured width would come too near the edges. Leaves that font and size set.
+ */
 export function fitBibNumber(doc: PDFKit.PDFDocument, id: string): { size: number; width: number; capH: number } {
-    doc.font('Number').fontSize(100);
-    const { unitsPerEm = 1000, capHeight = 750 } = (doc as unknown as { _font: PdfKitFont })._font;
-    const cap = capHeight / unitsPerEm;
-    const size = Math.min(100 * NUM_W / (doc.widthOfString(id) || 1), NUM_H / cap);
+    const usual = px(id.length <= 4 ? 400 : Math.max(160, Math.floor(1600 / id.length)));
+    const usualWidth = doc.font('Number').fontSize(usual).widthOfString(id);
+    const size = usualWidth > NUM_W ? usual * NUM_W / usualWidth : usual;
     doc.fontSize(size);
-    return { size, width: doc.widthOfString(id), capH: cap * size };
+    const { unitsPerEm = 1000, capHeight = 700 } = (doc as unknown as { _font: PdfKitFont })._font;
+    return { size, width: doc.widthOfString(id), capH: size * capHeight / unitsPerEm };
 }
 
 /** Footer text that stays clear of the QR code: a little smaller when long, then cut with "...". Leaves the size set. */

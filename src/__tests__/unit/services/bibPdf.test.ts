@@ -15,11 +15,15 @@ describe('bib PDF', () => {
         const mm = 72 / 25.4;
 
         // "10000-12": a team past a full range (numbering.ts, overflowBib) with a two-digit rider.
-        it.each(['1', '7001', '8888', '7001-3', 'C1000', 'T10000', '10000-12'])('number %s fills the bib and stays inside it', id => {
-            const { width, capH } = fitBibNumber(doc, id);
-            expect(width).toBeLessThanOrEqual(190 * mm + 0.1);
-            expect(capH).toBeLessThanOrEqual(90.5 * mm * 0.8 + 0.1);
-            expect(Math.max(width / (190 * mm), capH / (90.5 * mm * 0.8))).toBeCloseTo(1, 2);
+        it.each([['7001', 300], ['8888', 300], ['4444', 300], ['C444', 300], ['7001-3', 199.5], ['C1000', 240], ['10000-12', 150]])('number %s keeps its size, %d pt', (id, size) => {
+            const fit = fitBibNumber(doc, id);
+            expect(fit.size).toBe(size);
+            expect(fit.width).toBeLessThanOrEqual(205 * mm);
+            expect(fit.capH).toBeLessThan(90.5 * mm);
+        });
+
+        it.each(['WWWW', 'WWW10000-12'])('number %s, too wide at its usual size, shrinks to stay inside the bib', id => {
+            expect(fitBibNumber(doc, id).width).toBeCloseTo(205 * mm, 0);
         });
 
         it('footer text stops before the QR code', () => {

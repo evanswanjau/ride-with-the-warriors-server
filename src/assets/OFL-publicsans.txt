@@ -1,9 +1,5 @@
-Fonts of the printed bibs: Unbounded-Black.ttf (basic latin only), PublicSans-Bold.ttf, PublicSans-ExtraBold.ttf and PublicSans-ExtraBoldItalic.ttf, static cuts of the variable fonts on Google Fonts.
+PublicSans-Bold.ttf, PublicSans-ExtraBold.ttf and PublicSans-ExtraBoldItalic.ttf (small text of the printed bibs): static cuts of the variable fonts on Google Fonts.
 
-=== unbounded ===
-Copyright 2022 The Unbounded Project Authors (https://github.com/googlefonts/unbounded)
-
-=== publicsans ===
 Copyright 2015 The Public Sans Project Authors (https://github.com/uswds/public-sans)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
