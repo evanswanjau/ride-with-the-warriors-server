@@ -7,9 +7,9 @@ import { randomUUID } from 'crypto';
 import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
 import { prisma } from '../../storage/prisma.js';
 import { clearPricingCache } from '../../services/pricing.js';
-import { sendContactChangedEmail, sendEmail, sendOtpEmail } from '../../services/emailService.js';
-import { getRaffleConfirmationEmail, getRafflePaymentReminderEmail, getTemplatePreview } from '../../services/emailTemplates.js';
-import { mailEvent } from '../../services/emailLayout.js';
+import { sendBulkCustomEmail, sendContactChangedEmail, sendEmail, sendOtpEmail } from '../../services/emailService.js';
+import { getEventReminderEmail, getPaymentReminderEmail, getRaffleConfirmationEmail, getRafflePaymentReminderEmail, getTemplatePreview } from '../../services/emailTemplates.js';
+import { mailEvent, mapUrl } from '../../services/emailLayout.js';
 import { ticketWords } from '../../services/pdfService.js';
 import { createShortLink } from '../../utils/shortLinkService.js';
 import { cleanEntries, request, uniq } from '../fixtures/entryFlows.js';
@@ -24,7 +24,7 @@ const rider = (over: object = {}) => ({
 });
 const lastMail = async (template = 'email:confirmation') => {
     const n = await prisma.notification.findFirstOrThrow({ where: { template }, orderBy: { createdAt: 'desc' } });
-    return n.payload as { subject: string; html: string };
+    return n.payload as { subject: string; html: string; text?: string };
 };
 
 describe.skipIf(!process.env.DATABASE_URL)('what messages say', () => {
@@ -53,8 +53,41 @@ describe.skipIf(!process.env.DATABASE_URL)('what messages say', () => {
         await sendEmail(data.id, 'confirmation', data);
         const { subject, html } = await lastMail();
         expect(subject).toBe('Registration Confirmed — Ride With The Warriors 2027');
-        for (const words of ['Ride With The Warriors 2027', 'Sunday, July 4, 2027', 'Uhuru Gardens', '7001-3', '06:45 AM', '06:15 AM']) expect(html).toContain(words);
+        for (const words of ['Ride With The Warriors 2027', 'Sunday 4 July 2027', 'Uhuru Gardens', '7001-3', '06:45 AM', '06:15 AM']) expect(html).toContain(words);
         expect(html).not.toMatch(/2026|2nd Edition/);
+    });
+
+    it('a confirmation says what was booked and how to get the kit, and leaves out private details', async () => {
+        const data = rider({ teamName: 'Velocity', tshirtSize: 'L', amountPaid: 1800, idNumber: '30111222', emergencyPhone: '0711999888' });
+        await sendEmail(data.id, 'confirmation', data);
+        const { html } = await lastMail();
+        for (const words of ['Blitz Circuit, 120\u00a0km', 'Velocity', 'KES 1,800', '/account/entries', 'two to three days before ride day at Uhuru Gardens', 'must match your ID, passport or birth certificate', '0703 752 118', 'Before Ride Day']) expect(html).toContain(words);
+        expect(html).not.toMatch(/30111222|0711999888|Gender|Emergency|Age on ride day|Race Day/);
+        const free = rider();
+        await sendEmail(free.id, 'confirmation', free);
+        expect((await lastMail()).html).not.toMatch(/Amount Paid|KES|Team|Kit Size/);
+    });
+
+    it('each ride reminder says only what that day needs', async () => {
+        const event = await mailEvent(YEAR);
+        const map = 'https://www.google.com/maps/search/?api=1&query=Uhuru%20Gardens';
+        const week = getEventReminderEmail(rider(), 7, event).html;
+        for (const words of ['two to three days before ride day', 'there is no refund', 'safety-certified helmet']) expect(week).toContain(words);
+        const eve = getEventReminderEmail(rider(), 1, event).html;
+        for (const words of ['Helmet:', 'ID:', map]) expect(eve).toContain(words);
+        const day = getEventReminderEmail(rider(), 0, event);
+        expect(day.subject).toBe('Ride Day — Ride With The Warriors 2027');
+        for (const words of ['7001-3', '06:45 AM', map, '0703 752 118']) expect(day.html).toContain(words);
+        expect(day.html).not.toContain('Checklist');
+        for (const html of [week, eve, day.html]) expect(html).not.toMatch(/Kit Size|Stretch|meals|Race Day/);
+        expect(getEventReminderEmail(rider(), 0, { ...event, location: null }).html).not.toContain('Get directions');
+        expect(mapUrl('Ulinzi Sports Complex, Langata')).toBe('https://maps.app.goo.gl/FqXgWrtojwBmY5GJA');
+    });
+
+    it('a payment reminder names the route and the team', async () => {
+        const event = await mailEvent(YEAR);
+        expect(getPaymentReminderEmail(rider({ teamName: 'Velocity' }), event, 'https://x.example').html).toContain('Your registration for Blitz Circuit, 120\u00a0km (team Velocity) is still');
+        expect(getPaymentReminderEmail(rider(), event, 'https://x.example').html).toContain('Your registration for Blitz Circuit, 120\u00a0km is still');
     });
 
     it('a rider without a bib reads "Coming soon", never a piece of a code', async () => {
@@ -86,6 +119,18 @@ describe.skipIf(!process.env.DATABASE_URL)('what messages say', () => {
         await request.post('/api/v1/admin/admins/invites').set(headers).send({ email: `${uniq()}@test.local`, name: LINK, role: 'viewer' });
         expect((await lastMail('email:admin-invite')).html).not.toContain(LINK);
         expect(getTemplatePreview('confirmation', event)).toContain('Ride With The Warriors 2027');
+    });
+
+    it("an admin's own message has the shared look, with their words as written", async () => {
+        await sendBulkCustomEmail([{ email: 'a@example.com', subject: 'Route & parking', message: `Hi Ada,\nThe route changed. ${LINK}`, dedupeKey: uniq() }]);
+        const { subject, html, text } = await lastMail('email:bulk');
+        expect(subject).toBe('Route & parking');
+        expect(text).toBe(`Hi Ada,\nThe route changed. ${LINK}`);
+        expect(html).toContain('Hi Ada,<br>The route changed.');
+        expect(html).toContain('KDF Airborne Fraternity');
+        expect(html).not.toContain(LINK);
+        // It also goes to people who did none of these.
+        expect(html).not.toContain('You received this because');
     });
 
     it('raffle tickets carry the year and the draw day', async () => {

@@ -17,6 +17,7 @@ import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { parseIdentifier } from '../utils/identity.js';
 import { secondsUntil, waitText } from '../utils/retryAfter.js';
 import type { UserRequest } from './userAuth.js';
+import { SUPPORT_PHONE } from '../utils/support.js';
 
 /**
  * Limits are off in the test suite and when RATE_LIMITS_DISABLED=true
@@ -127,7 +128,7 @@ export const donationLimiter = limiter({ windowMs: 15 * MINUTE, max: 20, what: '
 
 /** Contact form: 5 messages per hour per email. It emails the organisers, so the IP limit is lower. */
 export const enquiryIpLimiter = limiter({ windowMs: HOUR, max: 40, what: CONNECTION });
-export const enquiryLimiter = limiter({ windowMs: HOUR, max: 5, what: 'Too many messages. You can also call 0703 752 118', who: bodyContact('email') });
+export const enquiryLimiter = limiter({ windowMs: HOUR, max: 5, what: `Too many messages. You can also call ${SUPPORT_PHONE}`, who: bodyContact('email') });
 
 /** Feedback and notify-me forms: 200 per hour per IP, 10 per hour per email. */
 export const publicFormIpLimiter = limiter({ windowMs: HOUR, max: 200, what: CONNECTION });

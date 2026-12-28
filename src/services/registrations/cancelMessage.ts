@@ -1,11 +1,10 @@
 /** The short SMS and email a cancelled rider gets. One message per phone and per email. */
 import { prisma } from '../../storage/prisma.js';
 import { normalizeEmail, normalizePhone } from '../../utils/identity.js';
-import { EMAIL_FROM, SUPPORT_EMAIL, escapeHtml, getEmailTemplate, mailEvent } from '../emailLayout.js';
+import { SUPPORT_PHONE } from '../../utils/support.js';
+import { EMAIL_FROM, SUPPORT_EMAIL, escapeHtml, getEmailTemplate, mailEvent, renderText } from '../emailLayout.js';
 import { enqueue, serializeMail } from '../outbox.js';
 import { smsService } from '../smsService.js';
-
-const SUPPORT_PHONE = '0703 752 118';
 
 /** "Ann", "Ann and Ben", "Ann, Ben and Cy". */
 const listed = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
@@ -45,7 +44,7 @@ export async function tellCancelled(riderIds: string[]): Promise<void> {
                 channel: 'EMAIL', recipient: email, template: 'email:cancelled', dedupeKey: `email:${key(rs)}`,
                 payload: serializeMail({
                     from: EMAIL_FROM, to: email, subject: `Cancelled — ${event.name}`, text,
-                    html: getEmailTemplate(`<p style="margin: 0; font-size: 15px; line-height: 1.6;">${escapeHtml(text)}</p>`, 'Cancelled', escapeHtml(words(rs)), event),
+                    html: getEmailTemplate(renderText(escapeHtml(text)), 'Cancelled', escapeHtml(words(rs)), event),
                 }),
             });
         }

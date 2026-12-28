@@ -3,10 +3,10 @@
  * (services/emailService.ts sends them). The event's name, day, place and start times always come
  * from the Events page (mailEvent); an email about no event, such as a login code, names none.
  */
-import { calculateAge } from './pricing.js';
 import { circuitsForYear, displayTime } from './circuits.js';
 import { currentEvent, eventForYear } from './events.js';
 import { websiteUrl } from '../utils/siteUrl.js';
+import { SUPPORT_PHONE } from '../utils/support.js';
 
 // --- CONFIGURATION & CONSTANTS ---
 
@@ -14,20 +14,25 @@ export const EMAIL_FROM = process.env.EMAIL_FROM || 'Ride With The Warriors <nor
 export const SUPPORT_EMAIL = process.env.SUPPORT_EMAIL || 'ridesupport@airbornefraternity.org';
 export const WEBSITE_URL = websiteUrl();
 
-export const C = {
-  bg: '#f5f2eb',
-  surface: '#ffffff',
-  header: '#0d1a0d',
-  primary: '#2d6a2d',
-  primaryLight: '#4caf50',
-  textMain: '#111111',
-  textMuted: '#555555',
-  border: '#d8d4cc',
-  borderLight: '#e8e5dd',
-  errorBorder: '#dc2626',
-  errorBg: '#fff5f5',
-  errorText: '#7f1d1d',
+/** The 2027 colours ("The Route"): the same values as the website's src/index.css. */
+const C = {
+  paper: '#eef0e4',
+  ink: '#10281a',
+  green: '#1f6b3a',
+  logo: '#477537',      // edges and underlines on paper
+  logoLight: '#8fd175', // the same on ink
+  warn: '#e08a00',      // unpaid or still to do: a dot or an edge, never text
+  white: '#ffffff',
+  body: '#2c4433',
+  muted: '#3f5745',
+  sage: '#c9d3b6',
+  line: '#b9c5a3',
+  lineDark: '#24533a',
 };
+
+/** Many mail apps ignore web fonts, so each list ends in fonts that phones and computers have. */
+const DISPLAY = "'Unbounded', 'Arial Black', 'Arial Bold', Arial, sans-serif";
+const SANS = "'Public Sans', Arial, Helvetica, sans-serif";
 
 // --- TYPES ---
 
@@ -49,14 +54,10 @@ export interface RegistrationData {
   circuitId: string;
   totalAmount: number;
   status: string;
-  category?: string;
   teamName?: string;
-  gender?: string | null;
-  dob?: string | null;
-  idNumber?: string | null;
   tshirtSize?: string | null;
-  emergencyContactName?: string | null;
-  emergencyPhone?: string | null;
+  /** Whole KES this person paid; left out when it was free or someone else paid. */
+  amountPaid?: number;
   /** A family entry: everyone on it, with their bibs. */
   family?: { name: string; bibNumber: string | null }[];
 }
@@ -91,20 +92,39 @@ export interface MailEvent {
   location: string | null;
   /** Start time per circuit, "07:00". */
   starts: Record<string, string>;
+  /** Name per circuit, "Blitz Circuit, 120 km" (never broken before "km"). */
+  routes: Record<string, string>;
 }
+
+/** Circuit titles are stored in capitals: "BLITZ CIRCUIT" reads "Blitz Circuit". */
+const readable = (title: string) => (title === title.toUpperCase() ? title.toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase()) : title);
 
 /** The event of a year, or the current one. */
 export async function mailEvent(year?: number): Promise<MailEvent> {
   const event = year === undefined ? await currentEvent() : await eventForYear(year);
   const circuits = await circuitsForYear(event.year);
-  return { year: event.year, name: event.name, date: event.date, location: event.location, starts: Object.fromEntries(circuits.map(c => [c.slug, c.startTime])) };
+  return {
+    year: event.year, name: event.name, date: event.date, location: event.location,
+    starts: Object.fromEntries(circuits.map(c => [c.slug, c.startTime])),
+    routes: Object.fromEntries(circuits.map(c => [c.slug, `${readable(c.title)}, ${c.distanceKm}\u00a0km`])),
+  };
 }
 
 /** The rider's whole bib ("7001-3"), or that it is still to come. */
 export const bibText = (bib?: string | null): string => bib || 'Coming soon';
 
-/** "Sunday, July 4, 2027". The ride day is a date at midnight UTC. */
-const longDate = (date: Date) => date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+/** "Sunday 4 July 2027", as on the website. The ride day is a date at midnight UTC. */
+const longDate = (date: Date) => date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).replace(',', '');
+
+/** The route's name; its short name when the event has no such circuit. HTML-safe. */
+export const routeName = (event: MailEvent, circuitId: string): string => escapeHtml(event.routes[circuitId] ?? circuitId.toUpperCase());
+
+/** The website's own map link (Contact page) for the usual venue, else a search for the place. Null without a place. */
+export function mapUrl(location: string | null): string | null {
+  if (!location?.trim()) return null;
+  if (/ulinzi sports complex/i.test(location)) return 'https://maps.app.goo.gl/FqXgWrtojwBmY5GJA';
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(location.trim())}`;
+}
 
 /** Riders are called half an hour before their circuit starts. Null when the circuit has no time. */
 export function startTimes(event: MailEvent, circuitId: string): { callToRiders: string; flagOff: string } | null {
@@ -115,221 +135,225 @@ export function startTimes(event: MailEvent, circuitId: string): { callToRiders:
 }
 
 // --- SHARED COMPONENTS ---
+// Every email is built from these, so the look lives in this file only. Styles are inline and the
+// layout is tables, because mail apps drop most else. Text arguments are HTML: escape what people typed.
 
-export function renderButton(url: string, text: string, danger = false): string {
-  const bg = danger ? C.errorBorder : C.primary;
+const TABLE = 'role="presentation" border="0" cellpadding="0" cellspacing="0"';
+const WRAP = 'word-wrap: break-word; overflow-wrap: anywhere; word-break: break-word;';
+const LABEL = `font-family: ${SANS}; font-size: 13px; font-weight: 700; line-height: 1.35; letter-spacing: 0.05em; text-transform: uppercase;`;
+
+/** The small line above a heading. `todo` puts the amber dot beside it. */
+export function renderEyebrow(text: string, todo = false): string {
+  const dot = todo
+    ? `<span style="display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 5px; background-color: ${C.warn};"></span>`
+    : '';
+  return `<p style="margin: 0 0 8px; ${LABEL} color: ${todo ? C.ink : C.green};">${dot}${text}</p>`;
+}
+
+export function renderHeading(text: string): string {
+  return `<h2 class="heading" style="margin: 0 0 16px; font-family: ${DISPLAY}; font-size: 26px; font-weight: 900;
+      letter-spacing: -0.035em; line-height: 1.15; text-transform: uppercase; color: ${C.ink}; ${WRAP}">${text}</h2>`;
+}
+
+export function renderText(text: string): string {
+  return `<p style="margin: 0 0 18px; font-family: ${SANS}; font-size: 16px; line-height: 1.55; color: ${C.body}; ${WRAP}">${text}</p>`;
+}
+
+/** Closing lines: help, and what to do if this was not you. */
+export function renderNote(text: string): string {
+  return `<p style="margin: 22px 0 0; font-family: ${SANS}; font-size: 14px; line-height: 1.55; color: ${C.muted}; ${WRAP}">${text}</p>`;
+}
+
+/** The title of a block below it. */
+export function renderLabel(text: string): string {
+  return `<p style="margin: 26px 0 10px; ${LABEL} color: ${C.muted};">${text}</p>`;
+}
+
+export function renderLink(url: string, text: string): string {
+  return `<a href="${url}" style="font-weight: 600; color: ${C.ink}; text-decoration: underline; text-decoration-color: ${C.logo}; text-decoration-thickness: 2px; text-underline-offset: 3px;">${text}</a>`;
+}
+
+export const phoneLink = (): string => `<span style="white-space: nowrap;">${renderLink(`tel:${SUPPORT_PHONE.replace(/ /g, '')}`, SUPPORT_PHONE)}</span>`;
+
+/** "Call 0703 752 118 or email ridesupport@...": wherever help is offered. */
+export const contactUs = (): string => `Call ${phoneLink()} or email ${renderLink(`mailto:${SUPPORT_EMAIL}`, SUPPORT_EMAIL)}`;
+
+/** The website's dog-tag button: ink, with a green edge underneath and a punched hole. */
+export function renderButton(url: string, text: string): string {
   return `
-    <table role="presentation" border="0" cellpadding="0" cellspacing="0" style="margin: 28px 0;">
+    <table ${TABLE} class="button" style="margin: 26px 0; border-collapse: separate;">
       <tr>
-        <td style="background: ${bg};">
-          <a href="${url}" target="_blank"
-            style="display: inline-block; padding: 14px 36px;
-              font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-              font-size: 15px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase;
-              color: #ffffff; text-decoration: none;">
-            ${text} &rarr;
-          </a>
+        <td bgcolor="${C.logo}" style="padding: 0 0 6px; background-color: ${C.logo}; border-radius: 16px;">
+          <table ${TABLE} width="100%" style="border-collapse: separate;">
+            <tr>
+              <td align="center" bgcolor="${C.ink}" style="background-color: ${C.ink}; border-radius: 16px; mso-padding-alt: 18px 28px;">
+                <a href="${url}" target="_blank" class="button-text"
+                  style="display: block; padding: 20px 28px 20px 20px; font-family: ${DISPLAY}; font-size: 15px; font-weight: 700;
+                    line-height: 1.3; letter-spacing: 0.04em; text-transform: uppercase; color: ${C.paper}; text-decoration: none;"><span
+                  style="display: inline-block; width: 12px; height: 12px; margin-right: 12px; border-radius: 6px; background-color: ${C.paper};"></span>${text} &rarr;</a>
+              </td>
+            </tr>
+          </table>
         </td>
       </tr>
     </table>`;
 }
 
-export function renderIdBlock(label: string, value: string, sub?: string, danger = false): string {
-  const borderColor = danger ? C.errorBorder : C.primary;
-  const bg = danger ? C.errorBg : '#f0f7f0';
-  const valColor = danger ? C.errorText : C.primary;
+/** A white card with an ink outline. `rows` are table rows. */
+function renderCard(rows: string, edge?: string): string {
   return `
-    <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="margin: 24px 0;">
-      <tr>
-        <td style="background: ${bg}; border: 1px solid ${borderColor}; border-left: 4px solid ${borderColor}; padding: 22px 26px;">
-          <p style="margin: 0 0 6px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-            font-size: 10px; font-weight: 700; letter-spacing: 0.22em; text-transform: uppercase; color: ${C.textMuted};">
-            ${label}
-          </p>
-          <p style="margin: 0; font-family: 'Courier New', monospace; font-size: 34px; font-weight: 700;
-            letter-spacing: 0.04em; color: ${valColor}; line-height: 1;">
-            ${value}
-          </p>
-          ${sub ? `<p style="margin: 8px 0 0; font-size: 13px; color: ${C.textMuted};">${sub}</p>` : ''}
-        </td>
-      </tr>
-    </table>`;
-}
-
-/** `data` must already be escaped (escapeFields). */
-export function renderDetailsTable(data: RegistrationData, event: MailEvent): string {
-  const ageValue = data.dob ? calculateAge(data.dob, event.date ?? undefined) : '—';
-
-  const items = [
-    { label: 'Name', value: `${data.firstName} ${data.lastName}` },
-    { label: 'Gender', value: data.gender || '—' },
-    { label: 'Circuit', value: data.circuitId.toUpperCase() },
-    { label: 'Category', value: data.category || 'Individual' },
-    { label: 'Age on ride day', value: ageValue !== null ? ageValue.toString() : '—' },
-    { label: 'ID Number', value: data.idNumber || '—' },
-    { label: 'Team', value: data.teamName || (data.family ? 'Family' : 'Individual') },
-    { label: 'Kit Size', value: data.tshirtSize || '—' },
-    { label: 'Emergency', value: data.emergencyContactName || '—' },
-    { label: 'Tel', value: data.emergencyPhone || '—' },
-  ];
-
-  let rows = '';
-  for (let i = 0; i < items.length; i += 2) {
-    const a = items[i];
-    const b = items[i + 1];
-    rows += `
-      <tr>
-        <td width="50%" style="padding: 11px 14px; border-bottom: 1px solid ${C.borderLight}; border-right: 1px solid ${C.borderLight};">
-          <p style="margin: 0 0 3px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-            font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">${a.label}</p>
-          <p style="margin: 0; font-size: 14px; font-weight: 600; color: ${C.textMain};">${a.value}</p>
-        </td>
-        ${b
-        ? `<td width="50%" style="padding: 11px 14px; border-bottom: 1px solid ${C.borderLight};">
-              <p style="margin: 0 0 3px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-                font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">${b.label}</p>
-              <p style="margin: 0; font-size: 14px; font-weight: 600; color: ${C.textMain};">${b.value}</p>
-            </td>`
-        : `<td width="50%" style="border-bottom: 1px solid ${C.borderLight};"></td>`}
-      </tr>`;
-  }
-
-  return `
-    <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%"
-      style="margin: 24px 0; border: 1px solid ${C.border};">
+    <table ${TABLE} width="100%" bgcolor="${C.white}"
+      style="margin: 0 0 22px; border-collapse: separate; background-color: ${C.white}; border: 2px solid ${C.ink};${edge ? ` border-bottom: 8px solid ${edge};` : ''} border-radius: 20px;">
       ${rows}
     </table>`;
 }
 
-export function renderEventMeta(data: RegistrationData, event: MailEvent): string {
-  const times = startTimes(event, data.circuitId) ?? { callToRiders: 'To be announced', flagOff: 'To be announced' };
-  const place = escapeHtml(event.location || 'To be announced');
-  const isFamily = data.circuitId === 'family';
-
-  if (isFamily) {
-    return `
-    <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%"
-      style="margin: 20px 0; border: 1px solid ${C.border};">
+/** The one number that matters. `todo` is for an amount not paid yet: amber edge, never green. */
+export function renderIdBlock(label: string, value: string, sub?: string, todo = false): string {
+  return renderCard(`
       <tr>
-        <td width="50%" style="padding: 16px 18px; border-right: 1px solid ${C.border};">
-          <p style="margin: 0 0 4px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-            font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">Start From</p>
-          <p style="margin: 0; font-size: 17px; font-weight: 700; color: ${C.textMain};">${times.flagOff}</p>
+        <td style="padding: 20px 22px 18px;">
+          <p style="margin: 0 0 8px; ${LABEL} color: ${C.muted};">${label}</p>
+          <p class="number" style="margin: 0; font-family: ${DISPLAY}; font-size: 36px; font-weight: 900; line-height: 1.15;
+            letter-spacing: -0.02em; color: ${todo ? C.ink : C.green};">${value}</p>
+          ${sub ? `<p style="margin: 8px 0 0; font-family: ${SANS}; font-size: 14px; line-height: 1.45; color: ${C.muted};">${sub}</p>` : ''}
         </td>
-        <td width="50%" style="padding: 16px 18px;">
-          <p style="margin: 0 0 4px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-            font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">Location</p>
-          <p style="margin: 0; font-size: 17px; font-weight: 700; color: ${C.textMain};">${place}</p>
+      </tr>`, todo ? C.warn : C.logo);
+}
+
+type Cell = { label: string; value: string; /** Set in the wide font: a time, a code, an amount. */ big?: boolean };
+
+const cellText = ({ label, value, big }: Cell) => `
+          <p style="margin: 0 0 4px; ${LABEL} color: ${C.muted};">${label}</p>
+          <p class="value" style="margin: 0; font-family: ${big ? DISPLAY : SANS}; font-size: 16px; font-weight: ${big ? 700 : 600}; line-height: 1.35; color: ${C.ink}; ${WRAP}">${value}</p>`;
+
+/** Two to a row. */
+function renderPairs(cells: Cell[]): string {
+  let rows = '';
+  for (let i = 0; i < cells.length; i += 2) {
+    const under = i + 2 < cells.length ? ` border-bottom: 1px solid ${C.line};` : '';
+    rows += `
+      <tr>
+        <td width="50%" valign="top" class="cell" style="padding: 12px 16px;${under} border-right: 1px solid ${C.line};">${cellText(cells[i])}
         </td>
-      </tr>
-    </table>`;
+        <td width="50%" valign="top" class="cell" style="padding: 12px 16px;${under}">${cells[i + 1] ? cellText(cells[i + 1]) : ''}
+        </td>
+      </tr>`;
   }
+  return renderCard(rows);
+}
 
-  return `
-    <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%"
-      style="margin: 20px 0; border: 1px solid ${C.border};">
+/** Side by side; one under the other on a phone. */
+export function renderFacts(cells: Cell[]): string {
+  const width = Math.floor(100 / cells.length);
+  return renderCard(`
+      <tr>${cells.map((c, i) => `
+        <td width="${width}%" valign="top" class="stack${i === cells.length - 1 ? ' last' : ''}" style="padding: 14px 16px;${i < cells.length - 1 ? ` border-right: 1px solid ${C.line};` : ''}">${cellText(c)}
+        </td>`).join('')}
+      </tr>`);
+}
+
+/** One label and value under another. `value` may hold a link; `long` keeps the line breaks people typed. */
+export function renderFields(fields: { label: string; value: string; long?: boolean }[]): string {
+  return renderCard(fields.map((f, i) => `
       <tr>
-        <td width="33%" style="padding: 16px 18px; border-right: 1px solid ${C.border};">
-          <p style="margin: 0 0 4px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-            font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">Call to Riders</p>
-          <p style="margin: 0; font-size: 17px; font-weight: 700; color: ${C.textMain};">${times.callToRiders}</p>
+        <td style="padding: 12px 16px;${i < fields.length - 1 ? ` border-bottom: 1px solid ${C.line};` : ''}">
+          <p style="margin: 0 0 4px; ${LABEL} color: ${C.muted};">${f.label}</p>
+          <p style="margin: 0; font-family: ${SANS}; font-size: 16px; font-weight: ${f.long ? 400 : 600}; line-height: 1.5; color: ${C.ink}; ${WRAP}${f.long ? ' white-space: pre-wrap;' : ''}">${f.value}</p>
         </td>
-        <td width="34%" style="padding: 16px 18px; border-right: 1px solid ${C.border};">
-          <p style="margin: 0 0 4px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-            font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">Flag Off</p>
-          <p style="margin: 0; font-size: 17px; font-weight: 700; color: ${C.textMain};">${times.flagOff}</p>
+      </tr>`).join(''));
+}
+
+/** Raffle codes, one to a row. */
+export function renderCodes(codes: { label: string; code: string }[]): string {
+  return renderCard(codes.map((c, i) => `
+      <tr>
+        <td style="padding: 12px 22px;${i < codes.length - 1 ? ` border-bottom: 1px solid ${C.line};` : ''}">
+          <p style="margin: 0 0 2px; ${LABEL} color: ${C.muted};">${c.label}</p>
+          <p style="margin: 0; font-family: ${DISPLAY}; font-size: 22px; font-weight: 900; line-height: 1.25; color: ${C.green};">${c.code}</p>
         </td>
-        <td width="33%" style="padding: 16px 18px;">
-          <p style="margin: 0 0 4px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-            font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">Location</p>
-          <p style="margin: 0; font-size: 17px; font-weight: 700; color: ${C.textMain};">${place}</p>
-        </td>
-      </tr>
-    </table>`;
+      </tr>`).join(''), C.logo);
+}
+
+/** What the rider booked. The bib has its own block. `data` must already be escaped (escapeFields). */
+export function renderEntryTable(data: RegistrationData, event: MailEvent): string {
+  return renderPairs([
+    { label: 'Name', value: `${data.firstName} ${data.lastName}` },
+    { label: 'Route', value: routeName(event, data.circuitId) },
+    ...(data.teamName ? [{ label: 'Team', value: data.teamName }] : []),
+    ...(data.tshirtSize ? [{ label: 'Kit Size', value: data.tshirtSize }] : []),
+    ...(data.amountPaid ? [{ label: 'Amount Paid', value: `KES ${data.amountPaid.toLocaleString('en-KE')}` }] : []),
+  ]);
+}
+
+export function renderEventMeta(data: RegistrationData, event: MailEvent): string {
+  const times = startTimes(event, data.circuitId);
+  const time = (label: string, value?: string): Cell => ({ label, value: value ?? 'To be announced', big: value !== undefined });
+  const place: Cell = { label: 'Location', value: escapeHtml(event.location || 'To be announced') };
+  return renderFacts(data.circuitId === 'family'
+    ? [time('Start From', times?.flagOff), place]
+    : [time('Call to Riders', times?.callToRiders), time('Flag Off', times?.flagOff), place]);
 }
 
 export function renderChecklist(items: string[]): string {
-  let rows = '';
-  items.forEach(item => {
-    rows += `
+  const rows = items.map((item, i) => {
+    const under = i < items.length - 1 ? ` border-bottom: 1px solid ${C.line};` : '';
+    return `
       <tr>
-        <td style="padding: 9px 0; border-bottom: 1px solid ${C.borderLight};">
-          <table role="presentation" border="0" cellpadding="0" cellspacing="0">
-            <tr>
-              <td width="18" valign="top" style="padding-top: 2px;">
-                <p style="margin: 0; font-size: 12px; color: ${C.primaryLight}; font-weight: 700; line-height: 1.4;">&#8212;</p>
-              </td>
-              <td style="padding-left: 10px; font-size: 14px; color: ${C.textMuted}; line-height: 1.55;">${item}</td>
-            </tr>
-          </table>
-        </td>
+        <td width="20" valign="top" style="padding: 10px 0;${under} font-family: ${SANS}; font-size: 16px; font-weight: 700; line-height: 1.5; color: ${C.logo};">&#8212;</td>
+        <td style="padding: 10px 0 10px 10px;${under} font-family: ${SANS}; font-size: 16px; line-height: 1.5; color: ${C.body};">${item}</td>
       </tr>`;
-  });
+  }).join('');
   return `
-    <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="margin: 16px 0;">
+    <table ${TABLE} width="100%" style="margin: 0 0 22px; border-collapse: separate;">
       ${rows}
     </table>`;
 }
 
 /** The bib of everyone on a family entry: the children have no email of their own. */
 export function renderFamilyBibs(family: NonNullable<RegistrationData['family']>): string {
-  const rows = family.map(r => `
+  const rows = family.map((r, i) => {
+    const under = i < family.length - 1 ? ` border-bottom: 1px solid ${C.line};` : '';
+    return `
       <tr>
-        <td style="padding: 11px 14px; border-bottom: 1px solid ${C.borderLight}; font-size: 14px; font-weight: 600; color: ${C.textMain};">${escapeHtml(r.name)}</td>
-        <td align="right" style="padding: 11px 14px; border-bottom: 1px solid ${C.borderLight}; font-family: 'Courier New', monospace; font-size: 18px; font-weight: 700; color: ${C.primary};">${r.bibNumber ?? '—'}</td>
-      </tr>`).join('');
-  return `
-    <p style="margin: 20px 0 8px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">Your family's bib numbers</p>
-    <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="margin: 0 0 24px; border: 1px solid ${C.border};">
-      ${rows}
-    </table>`;
+        <td style="padding: 12px 8px 12px 16px;${under} font-family: ${SANS}; font-size: 16px; font-weight: 600; line-height: 1.35; color: ${C.ink}; ${WRAP}">${escapeHtml(r.name)}</td>
+        <td align="right" style="padding: 12px 16px 12px 8px;${under} font-family: ${DISPLAY}; font-size: 18px; font-weight: 900; line-height: 1.35; white-space: nowrap; color: ${C.green};">${r.bibNumber ?? '—'}</td>
+      </tr>`;
+  }).join('');
+  return renderLabel("Your family's bib numbers") + renderCard(rows);
 }
 
 function renderFooter(title: string): string {
+  const link = (href: string, text: string) =>
+    `<a href="${href}" style="font-family: ${SANS}; font-size: 14px; font-weight: 600; line-height: 1.5; color: ${C.logoLight}; text-decoration: none;">${text}</a>`;
   return `
-    <tr>
-      <td style="padding: 26px 34px; border-top: 3px solid ${C.primary}; background: ${C.header};">
-        <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
           <tr>
-            <td>
-              <p style="margin: 0 0 10px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-                font-size: 12px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; color: #ffffff;">
-                ${title}
-              </p>
-              <table role="presentation" border="0" cellpadding="0" cellspacing="0">
+            <td class="pad" bgcolor="${C.ink}" style="padding: 26px 34px 28px; background-color: ${C.ink}; border-radius: 0 0 17px 17px;">
+              <p style="margin: 0 0 12px; font-family: ${DISPLAY}; font-size: 14px; font-weight: 700; line-height: 1.3; text-transform: uppercase; color: ${C.paper};">${title}</p>
+              <table ${TABLE} style="margin: 0 0 14px;">
                 <tr>
-                  <td style="padding-right: 18px;">
-                    <a href="${WEBSITE_URL}/faqs"
-                      style="font-size: 12px; color: ${C.primaryLight}; text-decoration: none; font-weight: 600;">FAQs</a>
-                  </td>
-                  <td style="padding: 0 18px; border-left: 1px solid rgba(255,255,255,0.15);">
-                    <a href="${WEBSITE_URL}"
-                      style="font-size: 12px; color: ${C.primaryLight}; text-decoration: none; font-weight: 600;">Website</a>
-                  </td>
-                  <td style="padding-left: 18px; border-left: 1px solid rgba(255,255,255,0.15);">
-                    <a href="mailto:${SUPPORT_EMAIL}"
-                      style="font-size: 12px; color: ${C.primaryLight}; text-decoration: none; font-weight: 600;">Support</a>
-                  </td>
+                  <td style="padding: 4px 16px 4px 0;">${link(`${WEBSITE_URL}/faqs`, 'FAQs')}</td>
+                  <td style="padding: 4px 16px; border-left: 1px solid ${C.lineDark};">${link(WEBSITE_URL, 'Website')}</td>
+                  <td style="padding: 4px 0 4px 16px; border-left: 1px solid ${C.lineDark};">${link(`mailto:${SUPPORT_EMAIL}`, 'Support')}</td>
                 </tr>
               </table>
+              <p style="margin: 0; font-family: ${SANS}; font-size: 13px; line-height: 1.5; color: ${C.sage};">&copy; Airborne Fraternity</p>
             </td>
-            <td align="right" valign="top">
-              <p style="margin: 0; font-size: 11px; color: rgba(255,255,255,0.3);">&copy; Airborne Fraternity</p>
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>`;
+          </tr>`;
 }
 
 // --- BASE TEMPLATE ---
 
-/** `content`, `title` and `preheaderText` are HTML: escape what people typed. */
-export function getEmailTemplate(content: string, title: string, preheaderText = '', event?: MailEvent): string {
+/**
+ * `content`, `title` and `preheaderText` are HTML: escape what people typed.
+ * `why` is the line at the very end; the admin's own messages go to others too, so they leave it out.
+ */
+export function getEmailTemplate(content: string, title: string, preheaderText = '', event?: MailEvent, why = 'You received this because you registered, bought a ticket or contacted us.'): string {
   const heading = escapeHtml(event?.name ?? 'Ride With The Warriors');
   const when = event?.date ? longDate(event.date) : '';
   const line = escapeHtml([when, event?.location].filter(Boolean).join(' • '));
+  // The fonts have a <style> of their own: a mail app that refuses @import drops only that one.
+  // Outlook shows Times New Roman for a web font it does not have, so it is told what to use.
   return `<!DOCTYPE html>
 <html lang="en" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
 <head>
@@ -337,68 +361,70 @@ export function getEmailTemplate(content: string, title: string, preheaderText =
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="x-apple-disable-message-reformatting">
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <meta name="color-scheme" content="light">
+  <meta name="supported-color-schemes" content="light">
   <title>${title}</title>
   <!--[if mso]>
   <noscript><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml></noscript>
-  <![endif]-->
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800;900&family=Barlow:wght@400;500;600;700&display=swap');
-    body, td, th { font-family: 'Barlow', Helvetica, Arial, sans-serif; }
+    table, td, p, a { font-family: Arial, sans-serif !important; }
+    h2, .number, .button-text { font-family: 'Arial Black', Arial, sans-serif !important; }
+  </style>
+  <![endif]-->
+  <!--[if !mso]><!-->
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;600;700&family=Unbounded:wght@700;900&display=swap');
+  </style>
+  <!--<![endif]-->
+  <style>
+    :root { color-scheme: light; supported-color-schemes: light; }
     @media only screen and (max-width: 600px) {
-      .container { width: 100% !important; }
-      .mobile-pad { padding: 24px 18px !important; }
+      .outer { padding: 16px 10px 28px !important; }
+      .pad { padding-left: 20px !important; padding-right: 20px !important; }
+      .heading { font-size: 21px !important; }
+      .number { font-size: 27px !important; }
+      .button { width: 100% !important; }
+      .button-text { padding: 19px 12px !important; font-size: 13px !important; letter-spacing: 0 !important; }
+      .cell { padding-left: 12px !important; padding-right: 8px !important; }
+      .cell .value { font-size: 15px !important; }
+      .stack { display: block !important; width: auto !important; border-right: 0 !important; border-bottom: 1px solid ${C.line} !important; }
+      .last { border-bottom: 0 !important; }
     }
   </style>
 </head>
-<body style="margin: 0; padding: 0; background-color: ${C.bg};">
+<body bgcolor="${C.paper}" style="margin: 0; padding: 0; background-color: ${C.paper};">
 
   <div style="display:none;font-size:1px;max-height:0;overflow:hidden;opacity:0;">
     ${preheaderText}&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;
   </div>
 
-  <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="background: ${C.bg};">
+  <table ${TABLE} width="100%" bgcolor="${C.paper}" style="background-color: ${C.paper};">
     <tr>
-      <td align="center" style="padding: 36px 16px;">
-
-        <table role="presentation" class="container" border="0" cellpadding="0" cellspacing="0" width="600"
-          style="background: ${C.surface}; border: 1px solid ${C.border};">
+      <td align="center" class="outer" style="padding: 32px 16px;">
+        <!--[if mso]><table ${TABLE} width="600" align="center"><tr><td><![endif]-->
+        <table ${TABLE} width="100%" bgcolor="${C.paper}"
+          style="max-width: 600px; margin: 0 auto; border-collapse: separate; background-color: ${C.paper}; border: 2px solid ${C.ink}; border-radius: 20px;">
 
           <!-- Header -->
           <tr>
-            <td style="background: ${C.header}; border-bottom: 3px solid ${C.primary}; padding: 32px 34px 26px;">
-              <p style="margin: 0 0 5px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-                font-size: 10px; font-weight: 700; letter-spacing: 0.28em; text-transform: uppercase; color: ${C.primaryLight};">
-                KDF Airborne Fraternity
-              </p>
-              <p style="margin: 0 0 6px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-                font-size: 26px; font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase;
-                color: #ffffff; line-height: 1;">
-                ${heading}
-              </p>
-              ${line ? `<p style="margin: 0; font-size: 13px; color: rgba(255,255,255,0.4);">${line}</p>` : ''}
+            <td class="pad" bgcolor="${C.ink}" style="padding: 30px 34px 26px; background-color: ${C.ink}; border-bottom: 6px solid ${C.logoLight}; border-radius: 17px 17px 0 0;">
+              <p style="margin: 0 0 8px; ${LABEL} color: ${C.logoLight};">KDF Airborne Fraternity</p>
+              <p class="heading" style="margin: 0; font-family: ${DISPLAY}; font-size: 26px; font-weight: 900;
+                letter-spacing: -0.035em; line-height: 1.1; text-transform: uppercase; color: ${C.paper};">${heading}</p>
+              ${line ? `<p style="margin: 12px 0 0; font-family: ${SANS}; font-size: 14px; line-height: 1.45; color: ${C.sage};">${line}</p>` : ''}
             </td>
           </tr>
 
           <!-- Content -->
           <tr>
-            <td class="mobile-pad" style="padding: 34px 34px 26px;">
+            <td class="pad" style="padding: 32px 34px 34px; font-family: ${SANS}; color: ${C.ink};">
               ${content}
             </td>
           </tr>
-
-          ${renderFooter(heading)}
+${renderFooter(heading)}
         </table>
-
-        <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="600">
-          <tr>
-            <td align="center" style="padding: 16px 20px 0;">
-              <p style="margin: 0; font-size: 11px; color: ${C.textMuted}; line-height: 1.5;">
-                You received this because you registered, bought a ticket or contacted us.
-              </p>
-            </td>
-          </tr>
-        </table>
-
+        ${why ? `<p style="max-width: 560px; margin: 16px auto 0; font-family: ${SANS}; font-size: 13px; line-height: 1.5; text-align: center; color: ${C.muted};">${why}</p>` : ''}
+        <!--[if mso]></td></tr></table><![endif]-->
       </td>
     </tr>
   </table>
@@ -440,7 +466,7 @@ export function formatBulkEmailBody(plainText: string): string {
         cleanUrl = url.slice(0, -trailingMatch[1].length);
         trailing = trailingMatch[1];
       }
-      return `<a href="${cleanUrl}" target="_blank" rel="noopener noreferrer" style="color: #2d6a2d; font-weight: 600; word-break: break-all;">${cleanUrl}</a>${trailing}`;
+      return `${renderLink(cleanUrl, cleanUrl)}${trailing}`;
     }
   );
 }

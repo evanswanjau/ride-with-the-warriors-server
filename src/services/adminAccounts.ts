@@ -16,7 +16,7 @@ import { AREA_LABELS, areasOf, defaultAreas, type Area } from './adminAreas.js';
 import { prisma } from '../storage/prisma.js';
 import type { AdminRole } from '../middleware/auth.js';
 import { enqueue, serializeMail } from './outbox.js';
-import { C, EMAIL_FROM, WEBSITE_URL, escapeHtml, getEmailTemplate, renderButton } from './emailLayout.js';
+import { EMAIL_FROM, WEBSITE_URL, escapeHtml, getEmailTemplate, renderButton, renderHeading, renderNote, renderText } from './emailLayout.js';
 
 export const ADMIN_ROLES: readonly AdminRole[] = ['viewer', 'admin', 'super_admin'];
 export const INVITE_TTL_MS = 48 * 3600_000;
@@ -66,16 +66,11 @@ function accessWords(role: AdminRole, areas: Area[]): string {
 
 async function queueInviteEmail(to: string, name: string, access: string, url: string, invitedBy: string) {
     const content = `
-    <h2 style="margin: 0 0 14px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 26px; font-weight: 700; color: ${C.textMain};">You're invited to the admin</h2>
-    <p style="margin: 0 0 18px; font-size: 15px; line-height: 1.6; color: ${C.textMuted};">
-      Hi ${escapeHtml(name)}, ${escapeHtml(invitedBy)} has invited you to the Ride With The Warriors admin.
-      You get: <strong>${escapeHtml(access)}</strong>. Choose your password to start.
-    </p>
+    ${renderHeading("You're invited to the admin")}
+    ${renderText(`Hi ${escapeHtml(name)}, ${escapeHtml(invitedBy)} has invited you to the Ride With The Warriors admin.
+      You get: <strong>${escapeHtml(access)}</strong>. Choose your password to start.`)}
     ${renderButton(url, 'Set my password')}
-    <p style="margin: 18px 0 0; font-size: 13px; line-height: 1.6; color: ${C.textMuted};">
-      The link works once and expires in 48 hours. If you weren't expecting this, ignore this email.
-    </p>`;
+    ${renderNote("The link works once and expires in 48 hours. If you weren't expecting this, ignore this email.")}`;
     // Queued like every other email, so the messaging lock and allowlist apply.
     await enqueue({
         channel: 'EMAIL',
@@ -147,7 +142,7 @@ async function sendResetLink(admin: { id: string; email: string; name: string; r
         channel: 'EMAIL', recipient: admin.email, template: 'email:admin-reset',
         payload: serializeMail({
             from: EMAIL_FROM, to: admin.email, subject: 'Set a new admin password', text: `${text}\n\n${url}`,
-            html: getEmailTemplate(`<p style="margin: 0 0 18px; font-size: 15px; line-height: 1.6; color: ${C.textMain};">${escapeHtml(text)}</p>${renderButton(url, 'Set a new password')}`, 'New password', 'Set a new admin password'),
+            html: getEmailTemplate(`${renderText(escapeHtml(text))}${renderButton(url, 'Set a new password')}`, 'New password', 'Set a new admin password'),
         }),
     });
 }

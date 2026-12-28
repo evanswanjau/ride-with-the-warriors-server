@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import { SUPPORT_PHONE } from '../utils/support.js';
 import { together } from '../utils/together.js';
 import type Mail from 'nodemailer/lib/mailer/index.js';
 import type { Prisma } from '../generated/client/index.js';
@@ -6,7 +7,7 @@ import { messagingDisabled, logSuppressed, applyEmailAllowlist } from '../utils/
 import { prisma } from '../storage/prisma.js';
 import { generateRaffleTicketPdf } from './pdfService.js';
 import { enqueue, sendNow, registerDeliverer, setOutboxHooks, serializeMail, deserializeMail, type EmailPayload, type MailInput } from './outbox.js';
-import { EMAIL_FROM, SUPPORT_EMAIL, WEBSITE_URL, C, EmailType, RegistrationData, RaffleTicketData, EnquiryData, renderIdBlock, getEmailTemplate, escapeHtml, formatBulkEmailBody, mailEvent, type MailEvent } from './emailLayout.js';
+import { EMAIL_FROM, SUPPORT_EMAIL, WEBSITE_URL, EmailType, RegistrationData, RaffleTicketData, EnquiryData, renderHeading, renderText, renderNote, contactUs, renderIdBlock, getEmailTemplate, escapeHtml, formatBulkEmailBody, oneLine, mailEvent, type MailEvent } from './emailLayout.js';
 import { getConfirmationEmail, getPaymentReminderEmail, getEventReminderEmail, getRaffleConfirmationEmail, RafflePaymentReminderData, getRafflePaymentReminderEmail, getEnquiryAdminEmail, getEnquiryAckEmail } from './emailTemplates.js';
 
 
@@ -83,10 +84,11 @@ async function queueMail(mail: MailInput, opts: QueueOpts): Promise<boolean> {
 }
 
 registerDeliverer('EMAIL', async ({ payload, template }) => {
-  const mail = template === RAFFLE_CONFIRMATION
+  const mail: Mail.Options = template === RAFFLE_CONFIRMATION
     ? await renderRaffleConfirmation(payload as RaffleTicketData)
     : deserializeMail(payload as EmailPayload);
-  await transporter.sendMail(mail);
+  // The sender address takes no mail, so replies go to support unless the email says otherwise.
+  await transporter.sendMail({ ...mail, replyTo: mail.replyTo ?? SUPPORT_EMAIL });
 });
 
 // The admin email history (EmailLog) is written once the worker has sent (or given up).
@@ -317,15 +319,10 @@ export async function sendAlertEmail(
 /** One-time login code. The code itself is never logged. */
 export async function sendOtpEmail(to: string, code: string): Promise<boolean> {
   const content = `
-    <h2 style="margin: 0 0 14px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 26px; font-weight: 700; color: ${C.textMain};">Your login code</h2>
-    <p style="margin: 0 0 18px; font-size: 15px; line-height: 1.6; color: ${C.textMuted};">
-      Use this code to log in to your Ride With The Warriors account. It expires in 10 minutes.
-    </p>
+    ${renderHeading('Your login code')}
+    ${renderText('Use this code to log in to your Ride With The Warriors account. It expires in 10 minutes.')}
     ${renderIdBlock('Login code', code, 'Never share this code with anyone')}
-    <p style="margin: 18px 0 0; font-size: 13px; line-height: 1.6; color: ${C.textMuted};">
-      If you didn't try to log in, you can ignore this email.
-    </p>`;
+    ${renderNote("If you didn't try to log in, you can ignore this email.")}`;
   const subject = 'Your Ride With The Warriors login code';
   try {
     // Sent at once (codes expire in 10 minutes); the outbox row keeps no code.
@@ -355,20 +352,15 @@ export async function sendOtpEmail(to: string, code: string): Promise<boolean> {
 export async function sendContactChangedEmail(to: string, kind: 'email' | 'phone', newContact: string): Promise<boolean> {
   const what = kind === 'email' ? 'email address' : 'phone number';
   const content = `
-    <h2 style="margin: 0 0 14px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 26px; font-weight: 700; color: ${C.textMain};">Your ${what} was changed</h2>
-    <p style="margin: 0 0 18px; font-size: 15px; line-height: 1.6; color: ${C.textMuted};">
-      The ${what} on your Ride With The Warriors account was changed to ${escapeHtml(newContact)}.
-      ${kind === 'email' ? 'You will no longer be able to log in with this email address.' : ''}
-    </p>
-    <p style="margin: 18px 0 0; font-size: 13px; line-height: 1.6; color: ${C.textMuted};">
-      If you didn't make this change, contact us straight away by replying to this email.
-    </p>`;
+    ${renderHeading(`Your ${what} was changed`)}
+    ${renderText(`The ${what} on your Ride With The Warriors account was changed to ${escapeHtml(newContact)}.
+      ${kind === 'email' ? 'You will no longer be able to log in with this email address.' : ''}`)}
+    ${renderNote(`If you didn't make this change, tell us straight away. ${contactUs()}`)}`;
   try {
     return await queueMail({
       to,
       subject: `Your Ride With The Warriors ${what} was changed`,
-      text: `The ${what} on your Ride With The Warriors account was changed to ${newContact}. If you didn't make this change, contact us straight away.`,
+      text: `The ${what} on your Ride With The Warriors account was changed to ${newContact}. If you didn't make this change, call ${SUPPORT_PHONE} or email ${SUPPORT_EMAIL} straight away.`,
       html: getEmailTemplate(content, `Your ${what} was changed`, `Your ${what} was changed`),
     }, { template: 'email:contact-changed' });
   } catch (error) {
@@ -397,15 +389,8 @@ export async function sendBulkCustomEmail(
   const errors: { email: string; error: string }[] = [];
 
   await together(recipients, async (recipient) => {
-    const htmlBody = formatBulkEmailBody(recipient.message);
-    const htmlContent = `
-      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #333; line-height: 1.6;">
-        <p style="margin: 0;">${htmlBody}</p>
-        <p style="margin-top: 30px; font-size: 12px; color: #666;">
-          Ride With The Warriors
-        </p>
-      </div>
-    `;
+    // The words are the admin's own. The start of them shows in the inbox, as in any email.
+    const htmlContent = getEmailTemplate(renderText(formatBulkEmailBody(recipient.message)), escapeHtml(recipient.subject), escapeHtml(oneLine(recipient.message)), undefined, '');
 
     try {
       await queueMail(

@@ -1,43 +1,42 @@
 /** The email bodies: registration, raffle and enquiry (services/emailService.ts sends them). */
-import { SUPPORT_EMAIL, WEBSITE_URL, C, EmailType, MailEvent, RegistrationData, RaffleTicketData, EnquiryData, bibText, renderButton, renderIdBlock, renderDetailsTable, renderEventMeta, renderFamilyBibs, renderChecklist, getEmailTemplate, oneLine, escapeHtml, escapeFields } from './emailLayout.js';
+import {
+  WEBSITE_URL, EmailType, MailEvent, RegistrationData, RaffleTicketData, EnquiryData, bibText,
+  renderEyebrow, renderHeading, renderText, renderNote, renderLabel, renderLink, phoneLink, contactUs, routeName, mapUrl, renderButton, renderIdBlock, renderFacts, renderFields, renderCodes,
+  renderEntryTable, renderEventMeta, renderFamilyBibs, renderChecklist, getEmailTemplate, oneLine, escapeHtml, escapeFields,
+} from './emailLayout.js';
 
 // --- EMAIL GENERATORS ---
 // Each escapes what it was given first; subjects are plain text and take the event's name only.
 
+/** Kit collection and the ID rule in the website's words (its Circuits, FAQ and Terms pages). */
+const kitCollection = (event: MailEvent): string =>
+  `<strong>Kit:</strong> Collect it two to three days before ride day${event.location ? ` at ${escapeHtml(event.location)}` : ''}. Bring your confirmation and ID.`;
+const idRule = (circuitId: string): string => circuitId === 'family'
+  ? "<strong>ID:</strong> Each rider's name and date of birth must match their ID, passport or birth certificate. If they do not match, the rider cannot start and there is no refund."
+  : '<strong>ID:</strong> Your name and date of birth must match your ID, passport or birth certificate. If they do not match, you cannot start and there is no refund.';
+
 export function getConfirmationEmail(raw: RegistrationData, event: MailEvent): { subject: string; html: string } {
   const data = escapeFields(raw);
   const content = `
-    <p style="margin: 0 0 5px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 10px; font-weight: 700; letter-spacing: 0.24em; text-transform: uppercase; color: ${C.primaryLight};">
-      Registration Confirmed
-    </p>
-    <h2 style="margin: 0 0 14px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 28px; font-weight: 900; letter-spacing: 0.04em; text-transform: uppercase; color: ${C.textMain}; line-height: 1.05;">
-      You're on the starting line, ${data.firstName}.
-    </h2>
-    <p style="margin: 0 0 4px; font-size: 15px; line-height: 1.65; color: ${C.textMuted};">
-      Your registration is confirmed. Keep your bib number and your ID handy &mdash; you'll need them at check-in.
-    </p>
+    ${renderEyebrow('Registration Confirmed')}
+    ${renderHeading(`You're on the starting line, ${data.firstName}.`)}
+    ${renderText("Your registration is confirmed. Keep your bib number and your ID handy &mdash; you'll need them at check-in.")}
 
     ${renderIdBlock('Your bib number', bibText(data.bibNumber), 'Present this at event check-in')}
     ${data.family ? renderFamilyBibs(data.family) : ''}
-    ${renderDetailsTable(data, event)}
+    ${renderEntryTable(data, event)}
     ${renderEventMeta(data, event)}
+    ${renderButton(`${WEBSITE_URL}/account/entries`, 'View my entry')}
 
-    <p style="margin: 20px 0 8px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">
-      Before Race Day
-    </p>
+    ${renderLabel('Before Ride Day')}
     ${renderChecklist([
     '<strong>Gear:</strong> Check your bike and cycling equipment',
+    kitCollection(event),
+    idRule(data.circuitId),
     '<strong>Arrive Early:</strong> Be at the venue before your Call to Riders time',
-    '<strong>Bring ID:</strong> Required for check-in verification',
   ])}
 
-    <p style="margin: 22px 0 0; font-size: 13px; color: ${C.textMuted}; line-height: 1.6;">
-      Questions? Email us at
-      <a href="mailto:${SUPPORT_EMAIL}" style="color: ${C.primary}; font-weight: 600;">${SUPPORT_EMAIL}</a>
-    </p>`;
+    ${renderNote(`Questions? ${contactUs()}`)}`;
 
   return {
     subject: `Registration Confirmed — ${event.name}`,
@@ -49,25 +48,14 @@ export function getPaymentReminderEmail(raw: RegistrationData, event: MailEvent,
   const data = escapeFields(raw);
 
   const content = `
-    <p style="margin: 0 0 5px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 10px; font-weight: 700; letter-spacing: 0.24em; text-transform: uppercase; color: ${C.errorBorder};">
-      Action Required
-    </p>
-    <h2 style="margin: 0 0 14px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 28px; font-weight: 900; letter-spacing: 0.04em; text-transform: uppercase; color: ${C.textMain}; line-height: 1.05;">
-      Complete your payment, ${data.firstName}.
-    </h2>
-    <p style="margin: 0 0 4px; font-size: 15px; line-height: 1.65; color: ${C.textMuted};">
-      Your registration is still pending payment. Your place is confirmed once the payment is received.
-    </p>
+    ${renderEyebrow('Action Required', true)}
+    ${renderHeading(`Complete your payment, ${data.firstName}.`)}
+    ${renderText(`Your registration for ${routeName(event, data.circuitId)}${data.teamName ? ` (team ${data.teamName})` : ''} is still pending payment. Your place is confirmed once the payment is received.`)}
 
     ${renderIdBlock('Amount Due', `KES ${data.totalAmount.toLocaleString()}`, 'Complete payment to secure your place', true)}
-    ${renderButton(payUrl, 'Complete Payment', true)}
+    ${renderButton(payUrl, 'Complete Payment')}
 
-    <p style="margin: 0; font-size: 13px; color: ${C.textMuted}; line-height: 1.6;">
-      Need help? Contact us at
-      <a href="mailto:${SUPPORT_EMAIL}" style="color: ${C.primary}; font-weight: 600;">${SUPPORT_EMAIL}</a>
-    </p>`;
+    ${renderNote(`Need help? ${contactUs()}`)}`;
 
   return {
     subject: `Payment Pending — ${event.name}`,
@@ -83,70 +71,48 @@ export function getEventReminderEmail(raw: RegistrationData, daysUntil: number, 
     7: {
       eyebrow: '1 Week To Go',
       heading: 'Time to prepare, warrior.',
-      sub: 'The countdown begins. Use this week to finalise your preparations.',
+      sub: 'Here is what to do this week.',
       preheader: "One week until the big ride — here's your checklist.",
       checklist: [
-        '<strong>Bike:</strong> Full tune-up and safety check',
-        '<strong>Gear:</strong> Confirm all equipment is ready',
-        '<strong>Nutrition:</strong> Plan your pre-ride meals',
-        '<strong>Training:</strong> Complete your final practice rides',
+        kitCollection(event),
+        idRule(data.circuitId),
+        '<strong>Helmet:</strong> You must wear a safety-certified helmet to ride.',
       ],
     },
     1: {
       eyebrow: 'Final Call',
       heading: "Tomorrow's the day.",
-      sub: "Get everything ready tonight — you'll thank yourself in the morning.",
+      sub: 'Get everything ready tonight.',
       preheader: "Final prep for tomorrow's ride.",
       checklist: [
-        '<strong>Hydration:</strong> Fill your water bottles',
-        '<strong>Documents:</strong> Pack your registration ID',
-        '<strong>Gear:</strong> Lay out your cycling kit tonight',
-        '<strong>Rest:</strong> Early night, multiple alarms',
+        '<strong>Helmet:</strong> You cannot ride without one',
+        '<strong>ID:</strong> Your ID, passport or birth certificate',
+        '<strong>Kit:</strong> Your bib number and jersey',
       ],
     },
     0: {
-      eyebrow: 'Race Day',
+      eyebrow: 'Ride Day',
       heading: "Let's ride.",
       sub: "Today's the day. See you at the starting line.",
       preheader: "Good luck out there, warrior.",
-      checklist: [
-        '<strong>Arrive Early:</strong> Be at the venue before your Call to Riders time',
-        '<strong>Warm Up:</strong> Stretch and prepare your body',
-        '<strong>Stay Safe:</strong> Follow all route marshals and guidelines',
-        '<strong>Enjoy:</strong> You earned this — ride hard',
-      ],
+      checklist: [],
     },
   };
 
   const cfg: ReminderConfig = configs[daysUntil] ?? configs[0];
+  const map = daysUntil === 7 ? null : mapUrl(event.location);
 
   const content = `
-    <p style="margin: 0 0 5px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 10px; font-weight: 700; letter-spacing: 0.24em; text-transform: uppercase; color: ${C.primaryLight};">
-      ${cfg.eyebrow}
-    </p>
-    <h2 style="margin: 0 0 14px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 28px; font-weight: 900; letter-spacing: 0.04em; text-transform: uppercase; color: ${C.textMain}; line-height: 1.05;">
-      ${cfg.heading}
-    </h2>
-    <p style="margin: 0 0 4px; font-size: 15px; line-height: 1.65; color: ${C.textMuted};">
-      Hi <strong>${data.firstName}</strong> &mdash; ${cfg.sub}
-    </p>
+    ${renderEyebrow(cfg.eyebrow)}
+    ${renderHeading(cfg.heading)}
+    ${renderText(`Hi <strong>${data.firstName}</strong> &mdash; ${cfg.sub}`)}
 
     ${renderIdBlock('Your BIB Number', bibText(data.bibNumber), 'Present this at check-in')}
     ${renderEventMeta(data, event)}
-    ${renderDetailsTable(data, event)}
+    ${map ? renderButton(map, 'Get directions') : ''}
+    ${cfg.checklist.length ? renderLabel('Checklist') + renderChecklist(cfg.checklist) : ''}
 
-    <p style="margin: 20px 0 8px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">
-      Checklist
-    </p>
-    ${renderChecklist(cfg.checklist)}
-
-    <p style="margin: 22px 0 0; font-size: 13px; color: ${C.textMuted}; line-height: 1.6;">
-      Questions? Reach us at
-      <a href="mailto:${SUPPORT_EMAIL}" style="color: ${C.primary}; font-weight: 600;">${SUPPORT_EMAIL}</a>
-    </p>`;
+    ${renderNote(cfg.checklist.length ? `Questions? ${contactUs()}` : `Need help? Call ${phoneLink()}`)}`;
 
   return {
     subject: `${cfg.eyebrow} — ${event.name}`,
@@ -160,60 +126,21 @@ export function getRaffleConfirmationEmail(raw: RaffleTicketData, event: MailEve
   const data = { ...escapeFields(raw), ids: raw.ids.map(escapeHtml) };
   const ticketLabel = data.quantity === 1 ? 'Raffle Ticket' : `${data.quantity} Raffle Tickets`;
 
-  // Build ticket code rows — one per ID
-  const ticketRows = data.ids.map((code, i) => `
-    <tr>
-      <td style="padding: 10px 16px; border-bottom: 1px solid ${C.borderLight};">
-        <p style="margin: 0 0 2px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-          font-size: 10px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: ${C.textMuted};">Ticket ${i + 1}</p>
-        <p style="margin: 0; font-family: 'Courier New', monospace; font-size: 22px; font-weight: 700;
-          letter-spacing: 0.06em; color: ${C.primary};">${code}</p>
-      </td>
-    </tr>`).join('');
-
   const content = `
-    <p style="margin: 0 0 5px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 10px; font-weight: 700; letter-spacing: 0.24em; text-transform: uppercase; color: ${C.primaryLight};">
-      Raffle Entry Confirmed
-    </p>
-    <h2 style="margin: 0 0 14px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 28px; font-weight: 900; letter-spacing: 0.04em; text-transform: uppercase; color: ${C.textMain}; line-height: 1.05;">
-      You're in the draw, ${data.firstName}!
-    </h2>
-    <p style="margin: 0 0 4px; font-size: 15px; line-height: 1.65; color: ${C.textMuted};">
-      Your payment of <strong>KES ${data.totalAmount.toLocaleString()}</strong> was received.
-      Your ${ticketLabel} ${data.quantity === 1 ? 'is' : 'are'} now entered in the raffle &mdash; good luck!
-    </p>
+    ${renderEyebrow('Raffle Entry Confirmed')}
+    ${renderHeading(`You're in the draw, ${data.firstName}!`)}
+    ${renderText(`Your payment of <strong>KES ${data.totalAmount.toLocaleString()}</strong> was received.
+      Your ${ticketLabel} ${data.quantity === 1 ? 'is' : 'are'} now entered in the raffle &mdash; good luck! ${data.quantity === 1 ? 'Your ticket is' : 'Your tickets are'} attached as a PDF.`)}
 
-    <p style="margin: 24px 0 8px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">
-      Your Ticket ${data.quantity === 1 ? 'Code' : 'Codes'}
-    </p>
-    <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%"
-      style="border: 1px solid ${C.border}; border-left: 4px solid ${C.primary};">
-      ${ticketRows}
-    </table>
+    ${renderLabel(`Your Ticket ${data.quantity === 1 ? 'Code' : 'Codes'}`)}
+    ${renderCodes(data.ids.map((code, i) => ({ label: `Ticket ${i + 1}`, code })))}
 
-    <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%"
-      style="margin: 24px 0; border: 1px solid ${C.border};">
-      <tr>
-        <td width="50%" style="padding: 14px 16px; border-right: 1px solid ${C.borderLight};">
-          <p style="margin: 0 0 4px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-            font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">Tickets Purchased</p>
-          <p style="margin: 0; font-size: 18px; font-weight: 700; color: ${C.textMain};">${data.quantity}</p>
-        </td>
-        <td width="50%" style="padding: 14px 16px;">
-          <p style="margin: 0 0 4px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-            font-size: 10px; font-weight: 700; letter-spacing: 0.2em; text-transform: uppercase; color: ${C.textMuted};">Amount Paid</p>
-          <p style="margin: 0; font-size: 18px; font-weight: 700; color: ${C.textMain};">KES ${data.totalAmount.toLocaleString()}</p>
-        </td>
-      </tr>
-    </table>
+    ${renderFacts([
+    { label: 'Tickets Purchased', value: String(data.quantity), big: true },
+    { label: 'Amount Paid', value: `KES ${data.totalAmount.toLocaleString()}`, big: true },
+  ])}
 
-    <p style="margin: 22px 0 0; font-size: 13px; color: ${C.textMuted}; line-height: 1.6;">
-      The raffle draw will be announced at the event. Questions?
-      <a href="mailto:${SUPPORT_EMAIL}" style="color: ${C.primary}; font-weight: 600;">${SUPPORT_EMAIL}</a>
-    </p>`;
+    ${renderNote(`The raffle draw will be announced at the event. Questions? ${contactUs()}`)}`;
 
   return {
     subject: `Raffle Entry Confirmed — ${event.name}`,
@@ -226,24 +153,14 @@ export function getRafflePaymentReminderEmail(raw: RafflePaymentReminderData, ev
   const ticketText = data.ticketCount > 1 ? `${data.ticketCount} raffle tickets` : 'your raffle ticket';
 
   const content = `
-    <p style="margin: 0 0 5px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 10px; font-weight: 700; letter-spacing: 0.24em; text-transform: uppercase; color: ${C.errorBorder};">
-      Action Required
-    </p>
-    <h2 style="margin: 0 0 14px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 28px; font-weight: 900; letter-spacing: 0.04em; text-transform: uppercase; color: ${C.textMain}; line-height: 1.05;">
-      Complete your raffle entry, ${data.firstName}.
-    </h2>
-    <p style="margin: 0 0 4px; font-size: 15px; line-height: 1.65; color: ${C.textMuted};">
-      We noticed you have <strong>${ticketText}</strong> currently unpaid. Complete your payment to enter the draw for a chance to win amazing prizes!
-    </p>
+    ${renderEyebrow('Action Required', true)}
+    ${renderHeading(`Complete your raffle entry, ${data.firstName}.`)}
+    ${renderText(`We noticed you have <strong>${ticketText}</strong> currently unpaid. Complete your payment to enter the draw.`)}
 
     ${renderIdBlock('Total Amount Due', `KES ${data.totalAmount.toLocaleString()}`, 'Complete payment for all items to secure your entries', true)}
-    ${renderButton(raw.payUrl, 'Pay now', true)}
+    ${renderButton(raw.payUrl, 'Pay now')}
 
-    <p style="margin: 24px 0 0; font-size: 13px; color: ${C.textMuted}; font-style: italic; text-align: center;">
-        If you've already made this payment, please disregard this email. It can take a few minutes for the status to update.
-    </p>`;
+    ${renderNote("If you've already made this payment, please disregard this email. It can take a few minutes for the status to update.")}`;
 
   return {
     subject: `Complete your ${data.ticketCount > 1 ? 'raffle entries' : 'raffle entry'} - ${event.name}`,
@@ -263,56 +180,16 @@ export function getEnquiryAdminEmail(raw: EnquiryData): { subject: string; html:
     message: escapeHtml(raw.message),
   };
   const content = `
-    <p style="margin: 0 0 5px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 10px; font-weight: 700; letter-spacing: 0.24em; text-transform: uppercase; color: ${C.primaryLight};">
-      Contact Form
-    </p>
-    <h2 style="margin: 0 0 20px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 26px; font-weight: 900; letter-spacing: 0.04em; text-transform: uppercase; color: ${C.textMain};">
-      New Enquiry
-    </h2>
+    ${renderEyebrow('Contact Form')}
+    ${renderHeading('New Enquiry')}
 
-    <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%"
-      style="border: 1px solid ${C.border};">
-      <tr>
-        <td width="28%" style="padding: 11px 14px; border-bottom: 1px solid ${C.borderLight}; border-right: 1px solid ${C.borderLight}; background: ${C.bg};">
-          <p style="margin: 0; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif; font-size: 10px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: ${C.textMuted};">Name</p>
-        </td>
-        <td style="padding: 11px 14px; border-bottom: 1px solid ${C.borderLight};">
-          <p style="margin: 0; font-size: 14px; font-weight: 600; color: ${C.textMain};">${data.name}</p>
-        </td>
-      </tr>
-      <tr>
-        <td style="padding: 11px 14px; border-bottom: 1px solid ${C.borderLight}; border-right: 1px solid ${C.borderLight}; background: ${C.bg};">
-          <p style="margin: 0; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif; font-size: 10px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: ${C.textMuted};">Email</p>
-        </td>
-        <td style="padding: 11px 14px; border-bottom: 1px solid ${C.borderLight};">
-          <a href="mailto:${encodeURIComponent(raw.email)}" style="font-size: 14px; font-weight: 600; color: ${C.primary};">${data.email}</a>
-        </td>
-      </tr>
-      <tr>
-        <td style="padding: 11px 14px; border-bottom: 1px solid ${C.borderLight}; border-right: 1px solid ${C.borderLight}; background: ${C.bg};">
-          <p style="margin: 0; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif; font-size: 10px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: ${C.textMuted};">Phone</p>
-        </td>
-        <td style="padding: 11px 14px; border-bottom: 1px solid ${C.borderLight};">
-          <a href="tel:${encodeURIComponent(raw.phone.replace(/[^0-9+]/g, ''))}" style="font-size: 14px; font-weight: 600; color: ${C.primary};">${data.phone}</a>
-        </td>
-      </tr>
-      <tr>
-        <td style="padding: 11px 14px; border-bottom: 1px solid ${C.borderLight}; border-right: 1px solid ${C.borderLight}; background: ${C.bg};">
-          <p style="margin: 0; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif; font-size: 10px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: ${C.textMuted};">Subject</p>
-        </td>
-        <td style="padding: 11px 14px; border-bottom: 1px solid ${C.borderLight};">
-          <p style="margin: 0; font-size: 14px; font-weight: 600; color: ${C.textMain};">${data.subject}</p>
-        </td>
-      </tr>
-      <tr>
-        <td colspan="2" style="padding: 16px 14px;">
-          <p style="margin: 0 0 6px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif; font-size: 10px; font-weight: 700; letter-spacing: 0.18em; text-transform: uppercase; color: ${C.textMuted};">Message</p>
-          <p style="margin: 0; font-size: 14px; color: ${C.textMuted}; line-height: 1.65; white-space: pre-wrap;">${data.message}</p>
-        </td>
-      </tr>
-    </table>`;
+    ${renderFields([
+    { label: 'Name', value: data.name },
+    { label: 'Email', value: renderLink(`mailto:${encodeURIComponent(raw.email)}`, data.email) },
+    { label: 'Phone', value: renderLink(`tel:${encodeURIComponent(raw.phone.replace(/[^0-9+]/g, ''))}`, data.phone) },
+    { label: 'Subject', value: data.subject },
+    { label: 'Message', value: data.message, long: true },
+  ])}`;
 
   return {
     subject: `[Enquiry] ${oneLine(raw.subject)} — ${oneLine(raw.name)}`,
@@ -326,20 +203,10 @@ export function getEnquiryAdminEmail(raw: EnquiryData): { subject: string; html:
  */
 export function getEnquiryAckEmail(_data: EnquiryData): { subject: string; html: string } {
   const content = `
-    <p style="margin: 0 0 5px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 10px; font-weight: 700; letter-spacing: 0.24em; text-transform: uppercase; color: ${C.primaryLight};">
-      Message Received
-    </p>
-    <h2 style="margin: 0 0 14px; font-family: 'Barlow Condensed', Helvetica, Arial, sans-serif;
-      font-size: 28px; font-weight: 900; letter-spacing: 0.04em; text-transform: uppercase; color: ${C.textMain}; line-height: 1.05;">
-      We'll be in touch.
-    </h2>
-    <p style="margin: 0 0 20px; font-size: 15px; line-height: 1.65; color: ${C.textMuted};">
-      Thank you for contacting Ride With The Warriors. We received your message and will respond within 24–48 hours.
-    </p>
-    <p style="margin: 20px 0 0; font-size: 13px; color: ${C.textMuted}; line-height: 1.6;">
-      Need immediate help? Call <strong>0703 752 118</strong> or reply to this email.
-    </p>`;
+    ${renderEyebrow('Message Received')}
+    ${renderHeading("We'll be in touch.")}
+    ${renderText('Thank you for contacting Ride With The Warriors. We received your message and will respond within 24–48 hours.')}
+    ${renderNote(`Need immediate help? ${contactUs()}`)}`;
 
   return {
     subject: 'We received your message',
@@ -359,14 +226,9 @@ export function getTemplatePreview(type: EmailType, event: MailEvent): string {
     circuitId: 'blitz',
     totalAmount: 5000,
     status: 'PAID',
-    category: 'Elite',
     teamName: 'Velocity Squad',
-    gender: 'Male',
-    dob: '1998-03-14',
-    idNumber: '12345678',
     tshirtSize: 'L',
-    emergencyContactName: 'Jane Doe',
-    emergencyPhone: '+254712345678',
+    amountPaid: 5000,
   };
 
   switch (type) {

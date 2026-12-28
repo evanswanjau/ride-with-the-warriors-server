@@ -4,7 +4,11 @@
  * marked paid. Safe to run again: riders with a bib keep it, emails are de-duplicated by the
  * outbox, and a paid bike hire stays paid.
  */
+import type { Prisma, Registration } from '../../generated/client/index.js';
 import { prisma } from '../../storage/prisma.js';
+import { normalizeEmail, normalizePhone } from '../../utils/identity.js';
+import { amountDue } from './amounts.js';
+import type { RegistrationData } from '../emailLayout.js';
 import { assignBibsIn, lockBibs, LOCKED_TX } from '../numbering.js';
 import { sendConfirmationEmail } from '../emailService.js';
 import { paidRiders } from '../riderCap.js';
@@ -19,35 +23,52 @@ async function warnOverCap(eventYear: number | undefined) {
     if (paid > event.riderCap) console.warn(`[RiderCap] ${eventYear} has ${paid} paid riders, over its cap of ${event.riderCap}`);
 }
 
-type NumberedRider = Awaited<ReturnType<typeof assignBibsIn>>[number];
+/** What a confirmation needs of the entry. */
+export const CONFIRMED_ENTRY = {
+    circuitId: true, teamName: true, type: true, splitStartedAt: true, pricing: true, totalAmount: true,
+    account: { select: { email: true, phone: true } },
+} as const;
+type ConfirmedEntry = Prisma.RegistrationGroupGetPayload<{ select: typeof CONFIRMED_ENTRY }>;
+
+/**
+ * What this rider paid: their own share when each rider pays, else the whole entry for the person
+ * whose account it is. Undefined when it was free or somebody else paid.
+ */
+function amountPaid(r: Registration, entry: ConfirmedEntry, riders: Registration[]): number | undefined {
+    if (r.status !== 'PAID') return undefined;
+    if (entry.splitStartedAt) return r.amountKes || undefined;
+    const { email, phone } = entry.account ?? {};
+    const theirs = riders.length === 1 || (!!email && normalizeEmail(r.email) === normalizeEmail(email)) || (!!phone && normalizePhone(r.phoneNumber) === normalizePhone(phone));
+    return (theirs && amountDue(entry)) || undefined;
+}
+
+/** The confirmation of one rider; `riders` are everyone on the entry. */
+export function confirmationOf(r: Registration, entry: ConfirmedEntry, riders: Registration[]): RegistrationData {
+    const live = riders.filter(x => x.status !== 'CANCELLED');
+    return {
+        id: r.id,
+        eventYear: r.eventYear,
+        bibNumber: r.bibNumber,
+        firstName: r.firstName,
+        lastName: r.lastName,
+        email: r.email ?? '',
+        circuitId: entry.circuitId,
+        totalAmount: r.amountKes ?? 0,
+        amountPaid: amountPaid(r, entry, live),
+        status: r.status,
+        teamName: entry.teamName || undefined,
+        family: entry.type === 'family' ? live.map(x => ({ name: `${x.firstName} ${x.lastName}`, bibNumber: x.bibNumber })) : undefined,
+        tshirtSize: r.tshirtSize,
+    };
+}
 
 /** A confirmation email to each listed rider with an email (de-duplicated by the outbox). */
-async function confirmRiders(entryId: string, riders: NumberedRider[]) {
-    const entry = await prisma.registrationGroup.findUniqueOrThrow({ where: { id: entryId }, select: { circuitId: true, teamName: true, accountId: true, type: true } });
+async function confirmRiders(entryId: string, riders: Registration[]) {
+    const entry = await prisma.registrationGroup.findUniqueOrThrow({ where: { id: entryId }, select: { ...CONFIRMED_ENTRY, accountId: true } });
     // Riders the captain typed in who have an account of their own see their place there.
     if (entry.accountId) await linkGroupParticipants(entryId, entry.accountId);
-    const family = entry.type === 'family' ? riders.filter(r => r.status !== 'CANCELLED').map(r => ({ name: `${r.firstName} ${r.lastName}`, bibNumber: r.bibNumber })) : undefined;
     await Promise.allSettled(riders.filter(r => r.email && r.status !== 'CANCELLED' && r.status !== 'UNPAID').map(r =>
-        sendConfirmationEmail({
-            id: r.id,
-            eventYear: r.eventYear,
-            bibNumber: r.bibNumber,
-            firstName: r.firstName,
-            lastName: r.lastName,
-            email: r.email!,
-            circuitId: entry.circuitId,
-            totalAmount: r.amountKes ?? 0,
-            status: r.status,
-            category: r.category || undefined,
-            teamName: entry.teamName || undefined,
-            family,
-            gender: r.gender,
-            dob: r.dob,
-            idNumber: r.idNumber,
-            tshirtSize: r.tshirtSize,
-            emergencyContactName: r.emergencyContactName,
-            emergencyPhone: r.emergencyPhone,
-        }).catch(err => console.error(`[Email] Failed to send confirmation to ${r.id}:`, err))));
+        sendConfirmationEmail(confirmationOf(r, entry, riders)).catch(err => console.error(`[Email] Failed to send confirmation to ${r.id}:`, err))));
 }
 
 /**
@@ -55,7 +76,7 @@ async function confirmRiders(entryId: string, riders: NumberedRider[]) {
  * confirmation; the entry becomes PAID once no rider is left unpaid. Same lock order as
  * settleEntryPaid. Returns the rider, or null when they were not UNPAID.
  */
-export async function settleRiderPaid(riderId: string, receipt: string | null): Promise<NumberedRider | null> {
+export async function settleRiderPaid(riderId: string, receipt: string | null): Promise<Registration | null> {
     const done = await prisma.$transaction(async (tx) => {
         const row = await tx.registration.findUnique({ where: { id: riderId }, select: { eventYear: true, registrationGroupId: true } });
         if (!row?.registrationGroupId) return null;
