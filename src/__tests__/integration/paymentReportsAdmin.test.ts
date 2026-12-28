@@ -147,6 +147,18 @@ describe.skipIf(!process.env.DATABASE_URL)('payment reports: deciding', () => {
             expect((await page()).paymentReport).toBeNull();
         });
 
+        it('a prompt sent just now may still be answered: the admin waits two minutes', async () => {
+            const item = await draft();
+            const { registrationGroupId, id: registrationId } = await prisma.registration.findFirstOrThrow({ where: { registrationGroupId: item.id } });
+            const prompt = await prisma.payment.create({ data: { amount: item.due, status: 'PENDING', registrationGroupId, registrationId } });
+            const id = await send(item);
+            const res = await decide(id, 'approve');
+            expect([res.status, res.body.error.message]).toEqual([409, 'An M-Pesa prompt for this was just sent. Wait two minutes, then look again.']);
+            expect(await only()).toMatchObject({ status: 'OPEN', claimedAt: null });
+            await prisma.payment.update({ where: { id: prompt.id }, data: { createdAt: new Date(Date.now() - 180_000) } });
+            expect((await decide(id, 'approve')).status).toBe(201);
+        });
+
         it('paid in the meantime: closed, not paid twice', async () => {
             const e = await entry(s);
             const id = await send(e);
