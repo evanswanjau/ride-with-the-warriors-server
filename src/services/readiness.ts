@@ -2,18 +2,20 @@
 import { prisma } from '../storage/prisma.js';
 import { ANNOUNCEMENT_YEAR, OPENING_WITHIN } from './announcements.js';
 import { circuitsForYear } from './circuits.js';
-import type { EventRow } from './events.js';
+import { registrationOpen, type EventRow } from './events.js';
 import { parseBibRange } from './numbering.js';
 
 export type ReadinessCheck = { key: 'date' | 'place' | 'riderCap' | 'circuits' | 'prices' | 'bibRanges' | 'announcements'; ok: boolean; message: string };
 
-/** The line about the opening-day message. */
-function openingMessage({ announcementsOn, openingSentAt, registrationOpensAt }: EventRow, now: Date): ReadinessCheck {
+/** The line about the opening-day message: what will really happen (dueAnnouncement). */
+function openingMessage(event: EventRow, now: Date): ReadinessCheck {
     const line = (ok: boolean, message: string): ReadinessCheck => ({ key: 'announcements', ok, message });
-    if (!openingSentAt && !announcementsOn) return line(false, 'The opening-day message is switched off. Turn on announcements to send it.');
-    if (!openingSentAt && registrationOpensAt && now.getTime() - registrationOpensAt.getTime() > OPENING_WITHIN) {
+    if (event.openingSentAt) return line(true, 'The opening-day message has started going out.');
+    // Only while it is open: opening a closed registration starts the 3 days again.
+    if (registrationOpen(event, now, {}) && now.getTime() - event.registrationOpensAt!.getTime() > OPENING_WITHIN) {
         return line(false, 'Registration opened more than 3 days ago, so the opening-day message will not go out.');
     }
+    if (!event.announcementsOn) return line(false, 'The opening-day message is switched off. Turn on announcements to send it.');
     return line(true, 'The opening-day message goes out by itself.');
 }
 

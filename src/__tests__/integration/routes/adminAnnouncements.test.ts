@@ -240,9 +240,16 @@ describe.skipIf(!process.env.DATABASE_URL)('admin: announcements', () => {
         await create({ announcementsOn: true, registrationOpensAt: ahead(-3 * DAY + 60_000) });
         expect(await line()).toEqual(goes);
         await change({ registrationOpensAt: ahead(-3 * DAY - 1000) });
-        expect(await line()).toEqual({ key: 'announcements', ok: false, message: 'Registration opened more than 3 days ago, so the opening-day message will not go out.' });
-        await change({ openingSentAt: ahead(-2 * DAY) });
+        const late = { key: 'announcements', ok: false, message: 'Registration opened more than 3 days ago, so the opening-day message will not go out.' };
+        expect(await line()).toEqual(late);
+        // Turning it on would not help any more.
+        await change({ announcementsOn: false });
+        expect(await line()).toEqual(late);
+        // Closed: opening it again starts the 3 days again.
+        await change({ announcementsOn: true, registrationClosesAt: ahead(-1000) });
         expect(await line()).toEqual(goes);
+        await change({ openingSentAt: ahead(-2 * DAY) });
+        expect(await line()).toEqual({ key: 'announcements', ok: true, message: 'The opening-day message has started going out.' });
     });
 
     it('ready to open says whether the opening message goes by itself, for 2027 only', async () => {
@@ -258,7 +265,7 @@ describe.skipIf(!process.env.DATABASE_URL)('admin: announcements', () => {
         await change({ announcementsOn: true });
         expect((await check()).line).toEqual(on);
         await change({ announcementsOn: false, openingSentAt: new Date() });
-        expect((await check()).line).toEqual(on);
+        expect((await check()).line).toEqual({ ...on, message: 'The opening-day message has started going out.' });
         expect((await check(2026)).line).toBeUndefined();
     });
 });
