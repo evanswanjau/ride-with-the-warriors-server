@@ -8,6 +8,9 @@
  * (openingSentAt and so on), and a marked announcement is never queued again. A run that stops half
  * way sets no mark, so the next one queues the rest.
  *
+ * Each of the automatic ones waits until the event has been left alone for 15 minutes, so a limit or
+ * date typed wrong can be corrected before anything goes out. (Only admins and the marks change the event.)
+ *
  * What is queued can still be stopped: see services/announcementHold.ts. While messages are switched
  * off on this server nothing is queued at all, because the outbox would throw it away.
  */
@@ -40,9 +43,10 @@ const messagesOff = () => messagingDisabled('email') || messagingDisabled('sms')
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
-/** Time to close registration again when it was opened by mistake. */
-const WAIT_AFTER_OPENING = 15 * MINUTE;
-const OPENING_WITHIN = 3 * DAY;
+/** Time to correct a mistake: after registration opened, and after any change of the event. */
+const WAIT = 15 * MINUTE;
+/** The opening message does not go later than this after registration opened. */
+export const OPENING_WITHIN = 3 * DAY;
 /** An announcement without an end of its own is not sent later than this. */
 const KEEP_TRYING = 3 * DAY;
 /** Messages written and queued at a time: few enough that payments are not held up while they are written. */
@@ -65,7 +69,7 @@ export function dueAnnouncement(event: EventRow, paid: number, now: Date): 'open
     // The event's own dates only: REGISTRATION_OPEN forces it open on local and test runs.
     if (!registrationOpen(event, now, {}) || !event.registrationOpensAt) return null;
     const openFor = now.getTime() - event.registrationOpensAt.getTime();
-    if (openFor < WAIT_AFTER_OPENING) return null;
+    if (openFor < WAIT || now.getTime() - event.updatedAt.getTime() < WAIT) return null;
     if (!event.openingSentAt && openFor <= OPENING_WITHIN) return 'opening';
 
     const { riderCap, registrationClosesAt: closesAt } = event;

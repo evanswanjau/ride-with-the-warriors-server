@@ -5,7 +5,7 @@
 import { randomUUID } from 'crypto';
 import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
 import { prisma } from '../../storage/prisma.js';
-import { confirmedRiders, everyone, greetingName } from '../../services/announcementPeople.js';
+import { confirmedRiders, everyone, greetingName, usableEmail } from '../../services/announcementPeople.js';
 import { planMessage, sendPlan, type BulkRequest, type Group } from '../../services/bulkMessages.js';
 import * as optOut from '../../services/optOut.js';
 import { cleanEntries } from '../fixtures/entryFlows.js';
@@ -23,6 +23,19 @@ describe('greetingName', () => {
     it('refuses anything that is not a plain name', () => {
         for (const raw of [null, undefined, '', '  ', 'evil.example', 'https://evil.example', 'www.evil.example win', '<b>Jane</b>', 'a@x.com', 'Jane1', '0711000001',
             "'Jane", 'Jane-', 'Jane!', 'O\'\'Brien', 'A'.repeat(21), 'Jane\u200b']) expect(greetingName(raw)).toBeNull();
+    });
+});
+
+describe('usableEmail', () => {
+    it('takes a normal address, up to 254 letters', () => {
+        const longest = `${'a'.repeat(242)}@example.com`;
+        expect(longest).toHaveLength(254);
+        for (const [raw, email] of [[' Jane@X.com ', 'jane@x.com'], ['j.doe+news@x.co.ke', 'j.doe+news@x.co.ke'], [longest, longest]]) expect(usableEmail(raw)).toBe(email);
+        expect(usableEmail(`a${longest}`)).toBeNull();
+    });
+
+    it('refuses one that would slip past the opt-out of another', () => {
+        for (const raw of ['jane@x.com.', 'jane@x.com..', 'jane@x.com. ', 'jane@x.com,', '<jane@x.com>']) expect(usableEmail(raw)).toBeNull();
     });
 });
 
@@ -130,7 +143,7 @@ describe.skipIf(!process.env.DATABASE_URL)('who gets the announcements', () => {
     });
 
     it('an address that a mail program would read as another one is not used', async () => {
-        for (const email of ['jane@example.com,', '<jane@example.com>', 'x:jane@example.com', 'jane@example.com;']) await donation({ email });
+        for (const email of ['jane@example.com,', '<jane@example.com>', 'x:jane@example.com', 'jane@example.com;', 'jane@example.com.']) await donation({ email });
         expect(await everyone()).toEqual([]);
     });
 

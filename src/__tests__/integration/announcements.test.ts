@@ -29,6 +29,7 @@ const after = (ms: number, from = NOW) => new Date(from.getTime() + ms);
 const OPEN = {
     year: YEAR, name: 'Ride With The Warriors 2027', date: at('2027-05-09T00:00:00Z'), location: 'Ulinzi Sports Complex, Langata',
     riderCap: 2000, announcementsOn: true, registrationOpensAt: before(60 * MINUTE), registrationClosesAt: null as Date | null,
+    updatedAt: before(60 * MINUTE),
 };
 const event = (over: Partial<EventRow> = {}): EventRow => ({ ...FALLBACK_EVENT, ...OPEN, ...over });
 
@@ -50,7 +51,7 @@ describe('dueAnnouncement', () => {
     });
 
     it('only from 08:00 up to 19:00 in Kenya', () => {
-        const on = (time: string) => dueAnnouncement(event({ registrationOpensAt: at('2027-01-10T21:00:00Z') }), 0, at(`2027-01-11T${time}+03:00`));
+        const on = (time: string) => dueAnnouncement(event({ registrationOpensAt: at('2027-01-10T21:00:00Z'), updatedAt: at('2027-01-10T21:00:00Z') }), 0, at(`2027-01-11T${time}+03:00`));
         expect([on('00:30:00'), on('07:59:59'), on('08:00:00'), on('18:59:59'), on('19:00:00'), on('23:59:00')]).toEqual([null, null, 'opening', 'opening', null, null]);
     });
 
@@ -86,6 +87,14 @@ describe('dueAnnouncement', () => {
         const over = { registrationClosesAt: after(DAY) };
         expect(dueAnnouncement(event(over), 1600, NOW)).toBe('opening');
         expect(dueAnnouncement(event({ ...over, registrationOpensAt: before(5 * MINUTE) }), 1600, NOW)).toBeNull();
+    });
+
+    it('any change of the event starts a wait of 15 minutes, for each of them', () => {
+        const lastWeek = later({ registrationClosesAt: after(DAY) });
+        for (const [kind, due, paid] of [['opening', event(), 0], ['fewPlaces', later(), 1600], ['lastWeek', lastWeek, 0]] as const) {
+            const changed = (ms: number) => dueAnnouncement({ ...due, updatedAt: before(ms) }, paid, NOW);
+            expect([changed(0), changed(14 * MINUTE), changed(15 * MINUTE - 1), changed(15 * MINUTE)]).toEqual([null, null, null, kind]);
+        }
     });
 });
 
@@ -129,7 +138,8 @@ describe.skipIf(!process.env.DATABASE_URL)('the announcements', () => {
     });
 
     const create = (over: object = {}) => prisma.event.create({ data: { ...OPEN, ...over } });
-    const change = (data: object) => prisma.event.update({ where: { year: YEAR }, data });
+    /** `updatedAt`: when it was changed. Long ago, unless the test is about the wait after a change. */
+    const change = (data: object, updatedAt = before(60 * MINUTE)) => prisma.event.update({ where: { year: YEAR }, data: { ...data, updatedAt } });
     const saved = () => prisma.event.findUniqueOrThrow({ where: { year: YEAR } });
     /** People of last year, each with an email and a phone. */
     const people = (n: number) => prisma.enquiry.createMany({
@@ -206,10 +216,58 @@ describe.skipIf(!process.env.DATABASE_URL)('the announcements', () => {
         expect((await saved()).openingSentAt).toBeNull();
     });
 
+    it.each([
+        ['a limit typed 350 instead of 3,500', 300, { riderCap: 3500 }, { riderCap: 350 }],
+        ['a closing date typed in the wrong month', 0, { registrationClosesAt: after(60 * DAY) }, { registrationClosesAt: after(5 * DAY) }],
+    ])('%s, corrected within 15 minutes, sends nothing', async (_name, paid, right, wrong) => {
+        await create({ ...later, ...right });
+        await people(2);
+        await riders(paid);
+        await change(wrong, NOW);
+        for (const minutes of [0, 1, 14]) await runAnnouncements(after(minutes * MINUTE));
+        await change(right, after(14 * MINUTE));
+        for (const minutes of [15, 29, 60]) await runAnnouncements(after(minutes * MINUTE));
+        expect(await rows()).toEqual([]);
+        expect((await saved()).fewPlacesSentAt).toBeNull();
+        // Left as it is, it goes after 15 minutes.
+        await change(wrong, after(60 * MINUTE));
+        await runAnnouncements(after(74 * MINUTE));
+        expect(await rows()).toEqual([]);
+        await runAnnouncements(after(75 * MINUTE));
+        await oneEach(4);
+    });
+
+    it('an opening time typed an hour back does not skip the 15 minutes', async () => {
+        await create({ registrationOpensAt: null });
+        await people(1);
+        await change({ registrationOpensAt: before(60 * MINUTE) }, NOW);
+        await runAnnouncements(after(14 * MINUTE));
+        expect(await rows()).toEqual([]);
+        await runAnnouncements(after(15 * MINUTE));
+        await oneEach(2);
+    });
+
+    // Random, so that the database cannot make it small enough.
+    const digits = (n: number) => Array.from({ length: n }, () => 1 + Math.floor(Math.random() * 9)).join('');
+    it.each([
+        ['phone from a donor', () => prisma.donation.create({ data: { amount: 500, eventYear: 2026, name: 'Dan', email: 'dan@example.com', phone: digits(20_000) } }), 'dan@example.com'],
+        // The Donation table itself refuses a much longer email; the contact form's table does not.
+        ['email from a donor', () => prisma.donation.create({ data: { amount: 500, eventYear: 2026, name: 'Dan', email: `${digits(2000)}@example.com`, phone: '0711000055' } }), '254711000055'],
+        ['email from the contact form', () => prisma.enquiry.create({ data: { name: 'Dan', email: `${digits(20_000)}@example.com`, phone: '0711000055', message: 'Hi' } }), '254711000055'],
+    ])('an oversized %s does not stop it for everyone else', async (_name, junk, rest) => {
+        await create();
+        await people(2);
+        await junk();
+        await runAnnouncements(NOW);
+        expect((await rows()).map(r => r.recipient).sort()).toEqual(['p0@example.com', 'p1@example.com', '254711000000', '254711000001', rest].sort());
+        expect((await saved()).openingSentAt).toEqual(NOW);
+    });
+
     it('runs twice, sends once, also after the outbox has forgotten the rows', async () => {
         await create();
         await people(2);
         await runAnnouncements(NOW);
+        await change({}); // the mark is a change too: without this the wait would stop the second run
         await runAnnouncements(after(MINUTE));
         await oneEach(4);
         await prisma.notification.deleteMany({});
@@ -298,6 +356,7 @@ describe.skipIf(!process.env.DATABASE_URL)('the announcements', () => {
         expect((email.payload as { subject: string }).subject).toBe('Only 400 places left for RWTW 2027');
         expect((await saved()).fewPlacesSentAt).toEqual(NOW);
 
+        await change({}); // the mark is a change too: without this the wait would stop the next run
         await runAnnouncements(before(7 * DAY, closesAt));
         await oneEach(6);
         // Not even if the mark were lost: both use the same key.

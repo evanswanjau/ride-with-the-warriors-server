@@ -220,6 +220,31 @@ describe.skipIf(!process.env.DATABASE_URL)('admin: announcements', () => {
         expect(JSON.stringify((await request.get('/api/v1/events/current')).body)).not.toContain('announcementsOn');
     });
 
+    it('every change an admin makes to the event starts the 15 minute wait again', async () => {
+        const { headers: events } = await adminWith('admin', ['events']);
+        const old = new Date('2026-01-01T00:00:00Z');
+        await create({ updatedAt: old });
+        const url = `/api/v1/admin/events/${YEAR}`;
+        for (const save of [() => request.patch(url).set(events).send({ riderCap: 350 }), () => request.post(`${url}/registration/close`).set(events)]) {
+            await change({ updatedAt: old });
+            expect((await save()).status).toBe(200);
+            const { updatedAt } = await prisma.event.findUniqueOrThrow({ where: { year: YEAR } });
+            expect(Math.abs(Date.now() - updatedAt.getTime())).toBeLessThan(60_000);
+        }
+    });
+
+    it('ready to open says when it is too late for the opening message', async () => {
+        const { headers: events } = await adminWith('admin', ['events']);
+        const line = async () => ((await request.get(`/api/v1/admin/events/${YEAR}/readiness`).set(events)).body.checks as { key: string }[]).find(c => c.key === 'announcements');
+        const goes = { key: 'announcements', ok: true, message: 'The opening-day message goes out by itself.' };
+        await create({ announcementsOn: true, registrationOpensAt: ahead(-3 * DAY + 60_000) });
+        expect(await line()).toEqual(goes);
+        await change({ registrationOpensAt: ahead(-3 * DAY - 1000) });
+        expect(await line()).toEqual({ key: 'announcements', ok: false, message: 'Registration opened more than 3 days ago, so the opening-day message will not go out.' });
+        await change({ openingSentAt: ahead(-2 * DAY) });
+        expect(await line()).toEqual(goes);
+    });
+
     it('ready to open says whether the opening message goes by itself, for 2027 only', async () => {
         const { headers: events } = await adminWith('admin', ['events']);
         const check = async (year = YEAR) => {

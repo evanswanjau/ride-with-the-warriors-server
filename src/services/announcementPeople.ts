@@ -3,7 +3,7 @@
  * Never an admin's email, an emergency contact, or someone who asked to stop (services/optOut.ts).
  */
 import { prisma } from '../storage/prisma.js';
-import { normalizeEmail, smsNumber } from '../utils/identity.js';
+import { MAX_EMAIL_LENGTH, normalizeEmail, smsNumber } from '../utils/identity.js';
 import { optedOut } from './optOut.js';
 import { PAID_RIDER_STATUSES } from './riderCap.js';
 
@@ -22,10 +22,13 @@ export function greetingName(raw: string | null | undefined): string | null {
     return first.length <= 20 && /^\p{L}+(['-]\p{L}+)*$/u.test(first) ? first : null;
 }
 
-/** An email as we send to it. "jane@x.com," or "<jane@x.com>" would reach Jane a second time, so it is not used. */
+/**
+ * An email as we send to it. "jane@x.com,", "<jane@x.com>" or "jane@x.com." would reach Jane a second
+ * time, also when she asked to stop, so it is not used. Nor is one too long to be an address.
+ */
 export function usableEmail(raw: string | null | undefined): string | null {
     const email = normalizeEmail(raw);
-    return email && !/[,;:<>()[\]"\\]/.test(email) ? email : null;
+    return email && email.length <= MAX_EMAIL_LENGTH && !/[,;:<>()[\]"\\]|\.$/.test(email) ? email : null;
 }
 
 /** One row per email and one per phone, with the first name found for it. Without admins. */

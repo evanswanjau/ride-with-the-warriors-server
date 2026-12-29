@@ -71,6 +71,17 @@ describe.skipIf(!hasDb)('public endpoints', () => {
             return res.body as { donationId: string; donationToken: string };
         }
 
+        it('refuses contact details that are far too long, and nothing a donor would type', async () => {
+            const donate = (over: object) => request.post('/api/v1/donations').send({ amount: 500, name: 'Kind Donor', email: 'donor@example.com', ...over });
+            for (const over of [{ phone: '7'.repeat(20_000) }, { email: `${'a'.repeat(20_000)}@example.com` }, { name: 'A'.repeat(20_000) }]) {
+                const res = await donate(over);
+                expect([res.status, res.body.error?.code]).toEqual([400, 'VALIDATION']);
+            }
+            for (const over of [{ phone: '+254 (0) 712 345 678 / 0722 345 678' }, { phone: '' }, { phone: null }, { name: 'The Friends and Family of the Late Major General '.repeat(4) }]) {
+                expect((await donate(over)).status).toBe(201);
+            }
+        });
+
         it('status: 404 without or with a wrong token, 200 with the right one', async () => {
             const { donationId, donationToken } = await create();
             expect((await request.get(`/api/v1/donations/${donationId}`)).status).toBe(404);

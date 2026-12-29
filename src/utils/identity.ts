@@ -25,12 +25,17 @@ export function normalizePhone(raw: string | null | undefined): string | null {
     return local ? `254${local}` : null;
 }
 
+/** The longest email address there is. */
+export const MAX_EMAIL_LENGTH = 254;
+/** The most digits a phone number has, with its country code. */
+const MAX_PHONE_DIGITS = 15;
+
 /** A number an SMS can go to: a Kenyan mobile, or a whole number of another country. Null for anything else. */
 export function smsNumber(raw: string | null | undefined): string | null {
     const kenyan = normalizePhone(raw);
     if (kenyan) return kenyan;
     const digits = (raw ?? '').replace(/\D/g, '');
-    return digits.length >= 10 && !/^(0|254)/.test(digits) ? digits : null;
+    return digits.length >= 10 && digits.length <= MAX_PHONE_DIGITS && !/^(0|254)/.test(digits) ? digits : null;
 }
 
 export type Identifier =

@@ -1,13 +1,23 @@
 /** "Ready to open": what must be in place before registration for a year opens (admin Events page). */
 import { prisma } from '../storage/prisma.js';
-import { ANNOUNCEMENT_YEAR } from './announcementHold.js';
+import { ANNOUNCEMENT_YEAR, OPENING_WITHIN } from './announcements.js';
 import { circuitsForYear } from './circuits.js';
 import type { EventRow } from './events.js';
 import { parseBibRange } from './numbering.js';
 
 export type ReadinessCheck = { key: 'date' | 'place' | 'riderCap' | 'circuits' | 'prices' | 'bibRanges' | 'announcements'; ok: boolean; message: string };
 
-export async function readiness(event: EventRow): Promise<{ ready: boolean; checks: ReadinessCheck[] }> {
+/** The line about the opening-day message. */
+function openingMessage({ announcementsOn, openingSentAt, registrationOpensAt }: EventRow, now: Date): ReadinessCheck {
+    const line = (ok: boolean, message: string): ReadinessCheck => ({ key: 'announcements', ok, message });
+    if (!openingSentAt && !announcementsOn) return line(false, 'The opening-day message is switched off. Turn on announcements to send it.');
+    if (!openingSentAt && registrationOpensAt && now.getTime() - registrationOpensAt.getTime() > OPENING_WITHIN) {
+        return line(false, 'Registration opened more than 3 days ago, so the opening-day message will not go out.');
+    }
+    return line(true, 'The opening-day message goes out by itself.');
+}
+
+export async function readiness(event: EventRow, now: Date = new Date()): Promise<{ ready: boolean; checks: ReadinessCheck[] }> {
     const [circuits, prices] = await Promise.all([
         circuitsForYear(event.year),
         prisma.pricingCategory.findMany({ where: { eventYear: event.year }, orderBy: { regRange: 'asc' } }),
@@ -35,9 +45,6 @@ export async function readiness(event: EventRow): Promise<{ ready: boolean; chec
         check('bibRanges', badRanges.length === 0, 'Bib numbers are set up.', `Bib numbers need fixing: ${badRanges.join('; ')}.`),
     ];
     // Only the year the announcements are written for.
-    if (event.year === ANNOUNCEMENT_YEAR) {
-        checks.push(check('announcements', event.announcementsOn || !!event.openingSentAt,
-            'The opening-day message goes out by itself.', 'The opening-day message is switched off. Turn on announcements to send it.'));
-    }
+    if (event.year === ANNOUNCEMENT_YEAR) checks.push(openingMessage(event, now));
     return { ready: checks.every(c => c.ok), checks };
 }

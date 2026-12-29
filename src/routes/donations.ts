@@ -3,12 +3,15 @@ import { prisma } from '../storage/prisma.js';
 import { optionalUser, UserRequest } from '../middleware/userAuth.js';
 import { promptReply, sendItemPrompt } from '../services/prompt.js';
 import { ownerToken, checkOwnerToken } from '../utils/ownerToken.js';
+import { MAX_EMAIL_LENGTH } from '../utils/identity.js';
 import { currentEvent } from '../services/events.js';
 import { reportFor } from '../services/paymentReports/open.js';
 import { donationIpLimiter, donationLimiter, promptIpLimiter, promptLimiter } from '../middleware/rateLimit.js';
 
 const MIN_DONATION = 10;
 const MAX_DONATION = 1_000_000;
+/** The most letters of each contact detail: far more than a donor types, so only junk is refused. */
+const MAX_LENGTH = { name: 300, email: MAX_EMAIL_LENGTH, phone: 100 };
 
 
 export const donationsRouter = Router();
@@ -44,6 +47,10 @@ donationsRouter.post('/', donationIpLimiter, donationLimiter, optionalUser, asyn
 
         if (!name || !email) {
             return res.status(400).json({ error: { code: 'VALIDATION', message: 'Full Name and Email are required' } });
+        }
+        const tooLong = Object.entries({ name, email, phone }).find(([field, value]) => String(value ?? '').length > MAX_LENGTH[field as keyof typeof MAX_LENGTH]);
+        if (tooLong) {
+            return res.status(400).json({ error: { code: 'VALIDATION', message: `The ${tooLong[0]} is too long.` } });
         }
 
         const donation = await prisma.donation.create({

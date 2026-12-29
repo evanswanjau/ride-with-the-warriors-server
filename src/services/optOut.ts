@@ -5,7 +5,7 @@
  */
 import { randomBytes } from 'crypto';
 import { prisma } from '../storage/prisma.js';
-import { normalizeEmail, smsNumber } from '../utils/identity.js';
+import { MAX_EMAIL_LENGTH, normalizeEmail, smsNumber } from '../utils/identity.js';
 import { serverUrl } from '../utils/shortLinkService.js';
 
 export type OptOutChannel = 'EMAIL' | 'SMS';
@@ -19,7 +19,12 @@ function chunks<T>(all: T[]): T[][] {
     return Array.from({ length: Math.ceil(all.length / CHUNK) }, (_, i) => all.slice(i * CHUNK, (i + 1) * CHUNK));
 }
 
-const normalise = (contact: string, channel: OptOutChannel) => (channel === 'EMAIL' ? normalizeEmail(contact) : smsNumber(contact));
+/** Null for what is not a contact. One too long to be real would make the database refuse all the others with it. */
+function normalise(contact: string, channel: OptOutChannel): string | null {
+    if (channel === 'SMS') return smsNumber(contact);
+    const email = normalizeEmail(contact);
+    return email && email.length <= MAX_EMAIL_LENGTH ? email : null;
+}
 
 /** Of these emails and phone numbers, the ones that asked to stop (normalised). */
 export async function optedOut(contacts: string[]): Promise<Set<string>> {

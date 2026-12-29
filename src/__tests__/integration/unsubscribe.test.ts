@@ -97,6 +97,17 @@ describe.skipIf(!process.env.DATABASE_URL)('unsubscribe', () => {
         expect(await prisma.contactOptOut.count()).toBe(3);
     });
 
+    it('skips a contact that is too long to be one', async () => {
+        const digits = Array.from({ length: 20_000 }, () => 1 + Math.floor(Math.random() * 9)).join('');
+        const links = await optOutLinks([
+            { contact: digits, channel: 'SMS' }, { contact: '4477009001231234', channel: 'SMS' },
+            { contact: `${digits}@x.com`, channel: 'EMAIL' }, { contact: `${'a'.repeat(249)}@x.com`, channel: 'EMAIL' },
+            { contact: `${'a'.repeat(248)}@x.com`, channel: 'EMAIL' }, { contact: '447700900123123', channel: 'SMS' },
+        ]);
+        expect([...links.keys()].sort()).toEqual(['447700900123123', `${'a'.repeat(248)}@x.com`]);
+        expect(await optedOut([digits, `${digits}@x.com`])).toEqual(new Set());
+    });
+
     it('a number of another country can stop too', async () => {
         const l = await link('+44 7700 900123', 'SMS');
         await request.post(l.api);
