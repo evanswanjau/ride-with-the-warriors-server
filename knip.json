@@ -1,0 +1,14 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "entry": [
+    "src/index.ts",
+    "src/scripts/*.ts",
+    "prisma/seed*.ts",
+    "dev/mock-dtb/server.ts",
+    "scripts/*.{mjs,js}"
+  ],
+  "project": ["src/**/*.ts", "prisma/**/*.ts", "dev/**/*.ts", "scripts/**/*.{mjs,js}"],
+  "ignore": ["src/generated/**"],
+  "ignoreDependencies": ["@prisma/client"],
+  "ignoreExportsUsedInFile": true
+}

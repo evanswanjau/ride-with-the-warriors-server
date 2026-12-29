@@ -1,70 +1,37 @@
 import { Router } from 'express';
+import { randomUUID } from 'crypto';
 import { prisma } from '../storage/prisma.js';
-import { dtbService } from '../services/dtbService.js';
-import { maskRaffleTicket } from '../utils/masking.js';
-import { raffleRateLimiter } from '../middleware/rateLimit.js';
+import { promptReply, sendItemPrompt } from '../services/prompt.js';
+import { raffleIpLimiter, raffleLimiter } from '../middleware/rateLimit.js';
+import { requireUser, UserRequest } from '../middleware/userAuth.js';
+import { removeUnpaidTickets, ticketsTotal } from '../services/raffleBuyers.js';
+import { reportFor } from '../services/paymentReports/open.js';
+import { currentEvent, raffleOpen } from '../services/events.js';
+
+const MAX_TICKETS_PER_PURCHASE = 20;
 
 export const raffleRouter = Router();
 
-const RAFFLE_AMOUNT = 1000;
-
-// ─── Code Generation ──────────────────────────────────────────────────────────
-// Range: AA001 → AZ999 → BA001 → BB999
-const FIRST_LETTERS = ['A', 'B'];
-const SECOND_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
-const MAX_DIGITS = 999;
-
-function parseCode(code: string): { fl: string; sl: string; num: number } | null {
-  const m = code.match(/^([AB])([A-Z])(\d{3})$/);
-  if (!m) return null;
-  return { fl: m[1], sl: m[2], num: parseInt(m[3], 10) };
-}
-
-function codeToOrdinal(code: string): number {
-  const p = parseCode(code);
-  if (!p) return 0;
-  const fiIdx = FIRST_LETTERS.indexOf(p.fl);
-  const siIdx = SECOND_LETTERS.indexOf(p.sl);
-  return fiIdx * SECOND_LETTERS.length * MAX_DIGITS + siIdx * MAX_DIGITS + p.num;
-}
-
-function ordinalToCode(ordinal: number): string | null {
-  if (ordinal < 1) return null;
-  const total = FIRST_LETTERS.length * SECOND_LETTERS.length * MAX_DIGITS;
-  if (ordinal > total) return null;
-  const adj = ordinal - 1;
-  const fiIdx = Math.floor(adj / (SECOND_LETTERS.length * MAX_DIGITS));
-  const rem1 = adj % (SECOND_LETTERS.length * MAX_DIGITS);
-  const siIdx = Math.floor(rem1 / MAX_DIGITS);
-  const num = (rem1 % MAX_DIGITS) + 1;
-  return `${FIRST_LETTERS[fiIdx]}${SECOND_LETTERS[siIdx]}${num.toString().padStart(3, '0')}`;
-}
-
-async function generateNextRaffleCode(): Promise<string> {
-  const existing = await (prisma.raffleTicket as any).findMany({
-    select: { id: true },
-  });
-  
-  const usedOrdinals = new Set<number>();
-  for (const r of existing as { id: string }[]) {
-    const ord = codeToOrdinal(r.id);
-    if (ord > 0) usedOrdinals.add(ord);
-  }
-
-  let nextOrdinal = 1;
-  while (usedOrdinals.has(nextOrdinal)) {
-    nextOrdinal++;
-  }
-
-  const code = ordinalToCode(nextOrdinal);
-  if (!code) throw new Error('RAFFLE_FULL');
-  return code;
-}
+// Ticket numbers (AA001…) are assigned only once a ticket is paid —
+// see services/numbering.ts. Unpaid tickets only have a UUID id.
 
 // ─── POST / — Create raffle ticket(s) (UNPAID) ──────────────────────────────────
-raffleRouter.post('/', raffleRateLimiter, async (req, res) => {
+raffleRouter.post('/', raffleIpLimiter, requireUser, raffleLimiter, async (req: UserRequest, res) => {
   try {
-    const { firstName, lastName, email, phoneNumber, idNumber, gender, quantity = 1, referralCode } = req.body;
+    // Tickets are always for the current (newest) event, at its price.
+    const event = await currentEvent();
+    if (!raffleOpen(event)) {
+      return res.status(403).json({ error: { code: 'RAFFLE_CLOSED', message: 'The raffle is closed.' } });
+    }
+    const account = req.account!;
+    // Contact details default to the logged-in account's.
+    const {
+      firstName = account.firstName,
+      lastName = account.lastName,
+      email = account.email,
+      phoneNumber = account.phone,
+      idNumber, gender, quantity = 1, referralCode,
+    } = req.body;
 
     if (!firstName || !lastName || !email || !idNumber) {
       return res.status(400).json({
@@ -72,71 +39,53 @@ raffleRouter.post('/', raffleRateLimiter, async (req, res) => {
       });
     }
 
-    // Validate referral code if provided
-    const validatedRefCode = referralCode ? referralCode.toUpperCase().trim() : null;
-    if (validatedRefCode) {
-      const referral = await (prisma.referral as any).findUnique({ where: { code: validatedRefCode } });
-      if (!referral || !referral.isActive) {
-        console.log(`[Raffle] Invalid referral code: ${validatedRefCode}`);
-        // Don't block — just ignore the invalid code
-      }
+    // Only a code that exists and is switched on is kept; anything else is ignored, never a reason to refuse.
+    const typedCode = typeof referralCode === 'string' ? referralCode.toUpperCase().trim() : '';
+    const referral = typedCode ? await prisma.referral.findUnique({ where: { code: typedCode } }) : null;
+    const validatedRefCode = referral?.isActive ? referral.code : null;
+
+    const numTickets = parseInt(String(quantity), 10);
+    if (!Number.isInteger(numTickets) || numTickets < 1 || numTickets > MAX_TICKETS_PER_PURCHASE) {
+      return res.status(400).json({ error: { code: 'VALIDATION', message: `Choose between 1 and ${MAX_TICKETS_PER_PURCHASE} tickets.` } });
     }
 
-    const numTickets = Math.max(1, parseInt(quantity as string, 10));
-
-    // Block purchase if user has unpaid tickets
-    const unpaidCount = await (prisma.raffleTicket as any).count({
-      where: {
-        email: { equals: email.trim().toLowerCase(), mode: 'insensitive' },
-        status: 'UNPAID',
-      }
+    // Block purchase if this account has unpaid tickets for this event
+    const unpaidCount = await prisma.raffleTicket.count({
+      where: { accountId: account.id, status: 'UNPAID', eventYear: event.year },
     });
 
     if (unpaidCount > 0) {
       return res.status(400).json({
         error: {
           code: 'UNPAID_TICKETS',
-          message: `You have ${unpaidCount} unpaid ticket(s). Please pay for your existing tickets before purchasing new ones.`,
+          message: `You have ${unpaidCount} unpaid ticket(s). Pay for them or remove them before buying more.`,
           email: email.trim().toLowerCase(),
         },
       });
     }
 
-    const ticketIds: string[] = [];
+    const ticketIds: string[] = Array.from({ length: numTickets }, () => randomUUID());
+    await prisma.raffleTicket.createMany({
+      data: ticketIds.map(id => ({
+        id,
+        firstName: firstName.trim(),
+        lastName: lastName.trim(),
+        email: email.trim().toLowerCase(),
+        phoneNumber: phoneNumber ? phoneNumber.trim() : null,
+        idNumber: idNumber.trim(),
+        gender: gender || null,
+        status: 'UNPAID',
+        referralCode: validatedRefCode,
+        accountId: account.id,
+        eventYear: event.year,
+        priceKes: event.rafflePrice,
+      })),
+    });
 
-    for (let i = 0; i < numTickets; i++) {
-      try {
-        const id = await generateNextRaffleCode();
-        ticketIds.push(id);
-
-        // Create the ticket immediately to "reserve" the ID
-        await (prisma.raffleTicket as any).create({
-          data: {
-            id,
-            firstName: firstName.trim(),
-            lastName: lastName.trim(),
-            email: email.trim().toLowerCase(),
-            phoneNumber: phoneNumber ? phoneNumber.trim() : null,
-            idNumber: idNumber.trim(),
-            gender: gender || null,
-            status: 'UNPAID',
-            referralCode: validatedRefCode,
-          },
-        });
-      } catch (e: any) {
-        if (e.message === 'RAFFLE_FULL') {
-          return res.status(503).json({
-            error: { code: 'RAFFLE_FULL', message: 'All raffle tickets have been claimed.' },
-          });
-        }
-        throw e;
-      }
-    }
-
-    console.log(`[Raffle] ${numTickets} Ticket(s) created UNPAID for ${email}: ${ticketIds.join(', ')}`);
+    console.log(`[Raffle] ${numTickets} Ticket(s) created UNPAID: ${ticketIds.join(', ')}`);
     return res.status(201).json({
       ticketIds,
-      amount: RAFFLE_AMOUNT * numTickets,
+      amount: event.rafflePrice * numTickets,
       quantity: numTickets
     });
   } catch (err) {
@@ -145,148 +94,60 @@ raffleRouter.post('/', raffleRateLimiter, async (req, res) => {
   }
 });
 
-// ─── POST /pay/stk-push — Initiate M-Pesa payment ────────────────────────────
-raffleRouter.post('/pay/stk-push', async (req, res) => {
-  const { ticketIds, phoneNumber } = req.body;
-
-  if (!ticketIds || !Array.isArray(ticketIds) || ticketIds.length === 0 || !phoneNumber) {
-    return res.status(400).json({ error: { code: 'VALIDATION', message: 'ticketIds (array) and phoneNumber are required' } });
-  }
-
-  const totalAmount = RAFFLE_AMOUNT * ticketIds.length;
-
-  // ── SIMULATION MODE ──────────────────────────────────────────────────────────
-  if (process.env.PAYMENT_MODE === 'simulate') {
-    console.log(`[Raffle STK SIM] Simulating payment for ${ticketIds.length} ticket(s) — KES ${totalAmount}`);
-    await new Promise(r => setTimeout(r, 800));
-    const simRef = `SIM-${Date.now()}`;
-    await (prisma.raffleTicket as any).updateMany({
-      where: { id: { in: ticketIds } },
-      data: { status: 'PAID', checkoutRequestId: simRef, paymentFailed: false, mpesaCode: simRef },
-    });
-    return res.json({ success: true, transactionReference: simRef, message: 'Payment simulated successfully.' });
-  }
-  // ─────────────────────────────────────────────────────────────────────────────
-
+// ─── DELETE /unpaid — Remove the account's unpaid tickets for this event ─────
+raffleRouter.delete('/unpaid', requireUser, async (req: UserRequest, res, next) => {
   try {
-    const result = await dtbService.initiateStkPush({
-      registrationId: ticketIds[0],
-      amount: totalAmount,
-      phoneNumber,
-      callbackUrl: `${process.env.APP_URL || process.env.BASE_URL}/api/dtb/stkpush`,
-    });
-
-
-
-
-    if (result.success) {
-      // externalReference from DTB IS the first ticketId we sent as TransactionRef
-      const ref = result.transactionReference || ticketIds[0];
-      // Store checkoutRequestId on ALL tickets
-      await (prisma.raffleTicket as any).updateMany({
-        where: { id: { in: ticketIds } },
-        data: {
-          checkoutRequestId: ref,
-          paymentFailed: false,
-        },
-      });
-      return res.json({
-        success: true,
-        transactionReference: ref,
-        message: result.message || 'M-Pesa prompt sent to your phone.',
-      });
-    } else {
-      console.error('[Raffle STK Push] Failed:', result);
-      return res.status(500).json({
-        error: { code: 'PAYMENT_FAILED', message: result.message || 'Failed to trigger M-Pesa prompt.' },
-      });
+    const removed = await removeUnpaidTickets(req.account!.id, (await currentEvent()).year);
+    if (removed === null) {
+      return res.status(409).json({ error: { code: 'PAYMENT_IN_PROGRESS', message: 'A payment for these tickets is being checked. Try again in a few minutes.' } });
     }
-  } catch (err: any) {
-    console.error('[Raffle STK Push] Error:', err);
-    return res.status(500).json({ error: { code: 'INTERNAL', message: err.message || 'Payment initiation failed' } });
+    res.json({ removed });
+  } catch (err) {
+    next(err);
   }
 });
 
+// ─── POST /pay/stk-push — Initiate M-Pesa payment ────────────────────────────
+raffleRouter.post('/pay/stk-push', requireUser, async (req: UserRequest, res) => {
+  const { ticketIds, phoneNumber } = req.body;
 
-// ─── GET /by-email/:email — Fetch ALL tickets for an email address ──────────
-// Used by the email-linked profile page so users can see all their tickets.
-raffleRouter.get('/by-email/:email', async (req, res) => {
+  if (!ticketIds || !Array.isArray(ticketIds) || ticketIds.length === 0 || ticketIds.length > MAX_TICKETS_PER_PURCHASE || !ticketIds.every(id => typeof id === 'string') || !phoneNumber) {
+    return res.status(400).json({ error: { code: 'VALIDATION', message: 'ticketIds (array) and phoneNumber are required' } });
+  }
+
   try {
-    const email = decodeURIComponent(req.params.email).toLowerCase().trim();
-    if (!email) {
-      return res.status(400).json({ error: { code: 'VALIDATION', message: 'email is required' } });
+    // Every ticket must be this account's and still unpaid.
+    const owned = await prisma.raffleTicket.count({ where: { id: { in: ticketIds }, accountId: req.account!.id, status: 'UNPAID' } });
+    if (owned !== new Set(ticketIds).size) {
+      return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Unpaid tickets not found' } });
     }
-    const tickets = await (prisma.raffleTicket as any).findMany({
-      where: { email: { equals: email, mode: 'insensitive' } },
-      orderBy: { createdAt: 'asc' },
-    });
-    if (!tickets || tickets.length === 0) {
-      return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'No raffle tickets found for this email' } });
-    }
-    // This endpoint is unauthenticated, so mask personal fields; the profile UI
-    // only needs ticket id, status, and createdAt.
-    return res.json({ tickets: tickets.map(maskRaffleTicket), email });
+
+    const totalAmount = await ticketsTotal(ticketIds);
+
+    const reply = promptReply(await sendItemPrompt({ purpose: 'RAFFLE', raffleTicketIds: [...new Set(ticketIds as string[])] }, totalAmount, String(phoneNumber)));
+    return res.status(reply.status).json(reply.body);
   } catch (err) {
-    console.error('[Raffle] By-email fetch error:', err);
-    return res.status(500).json({ error: { code: 'INTERNAL', message: 'Failed to fetch raffle tickets' } });
+    console.error('[Raffle STK Push] Error:', err);
+    return res.status(500).json({ error: { code: 'INTERNAL', message: 'The payment could not be started. Please try again.' } });
   }
 });
 
 // ─── GET /:id — Fetch a ticket by code (also used for polling) ───────────────
 
-raffleRouter.get('/:id', async (req, res) => {
+raffleRouter.get('/:id', requireUser, async (req: UserRequest, res) => {
   try {
-    const id = req.params.id.toUpperCase();
-    const ticket = await (prisma.raffleTicket as any).findUnique({ where: { id } });
+    // Accepts the ticket's id, or its ticket number once paid (e.g. "AA001").
+    const id = req.params.id;
+    const ticket = await prisma.raffleTicket.findFirst({
+      where: { OR: [{ id }, { ticketNumber: id.toUpperCase() }], accountId: req.account!.id },
+    });
     if (!ticket) {
       return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Raffle ticket not found' } });
     }
-    return res.json({ ticket: maskRaffleTicket(ticket) });
+    const paymentReport = ticket.status === 'UNPAID' ? await reportFor({ purpose: 'RAFFLE', raffleTicketIds: [ticket.id] }) : null;
+    return res.json({ ticket: { ...ticket, paymentReport } });
   } catch (err) {
     console.error('[Raffle] Fetch error:', err);
     return res.status(500).json({ error: { code: 'INTERNAL', message: 'Failed to fetch raffle ticket' } });
-  }
-});
-
-// ─── POST /search — Look up by email, phone, or code ─────────────────────────
-raffleRouter.post('/search', async (req, res) => {
-  try {
-    const { searchType, searchValue } = req.body;
-
-    if (!searchType || !searchValue) {
-      return res.status(400).json({
-        error: { code: 'VALIDATION', message: 'searchType and searchValue are required' },
-      });
-    }
-
-    let ticket = null;
-
-    if (searchType === 'id') {
-      ticket = await (prisma.raffleTicket as any).findUnique({
-        where: { id: searchValue.toUpperCase() },
-      });
-    } else if (searchType === 'email') {
-      ticket = await (prisma.raffleTicket as any).findFirst({
-        where: { email: searchValue.trim().toLowerCase() },
-      });
-    } else if (searchType === 'phone') {
-      const normalized = searchValue.replace(/\s+/g, '');
-      ticket = await (prisma.raffleTicket as any).findFirst({
-        where: { phoneNumber: { contains: normalized } },
-      });
-    } else {
-      return res.status(400).json({
-        error: { code: 'VALIDATION', message: 'Invalid searchType. Must be "id", "email", or "phone"' },
-      });
-    }
-
-    if (!ticket) {
-      return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'No raffle ticket found' } });
-    }
-
-    return res.json({ ticket: maskRaffleTicket(ticket) });
-  } catch (err) {
-    console.error('[Raffle] Search error:', err);
-    return res.status(500).json({ error: { code: 'INTERNAL', message: 'Search failed' } });
   }
 });
