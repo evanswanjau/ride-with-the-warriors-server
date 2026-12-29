@@ -179,6 +179,13 @@ describe('what the messages leave out and keep safe', () => {
         expect(sms('thanks', facts, '李')).toMatch(/^Hi Friend,/);
     });
 
+    it('keeps apostrophes and dashes of an SMS as plain ones', () => {
+        expect(sms('thanks', facts, 'Ng\u2019ang\u2018a')).toMatch(/^Hi Ng'ang'a,/);
+        const at = (location: string) => sms('opening', { ...facts, event: { ...facts.event, location } });
+        expect(at('Lang\u2019ata \u2013 Gate\u20142')).toContain(", Lang'ata - Gate-2.");
+        expect(at('The \u201cHangar\u201d')).toContain(", The 'Hangar'.");
+    });
+
     it('takes the closing day from closesAt, one minute before, in Kenya', () => {
         const opening = email('opening').html;
         expect(opening).toContain('Registration closes on 9 April.');

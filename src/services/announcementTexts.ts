@@ -156,8 +156,8 @@ export function announcementEmail(kind: AnnouncementKind, firstName: string, fac
     };
 }
 
-/** Plain ASCII, so an SMS stays short: "Zoë" becomes "Zoe". */
-const ascii = (text: string) => text.normalize('NFKD').replace(/[^\x20-\x7e]/g, '').trim();
+/** Plain ASCII, so an SMS stays short: "Zoë" becomes "Zoe", and curly quotes and long dashes become plain ones. */
+const ascii = (text: string) => text.replace(/[‘’ʼ“”]/g, "'").replace(/[–—]/g, '-').normalize('NFKD').replace(/[^\x20-\x7e]/g, '').trim();
 
 export function announcementSms(kind: AnnouncementKind, firstName: string, facts: AnnouncementFacts, link: string, stopLink: string): string {
     const { event, closesAt, riderCap, placesLeft } = facts;
