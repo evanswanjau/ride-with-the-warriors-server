@@ -6,6 +6,7 @@
  * A job that is still running when its next turn comes is not started twice.
  */
 import cron from 'node-cron';
+import { runAnnouncements } from './announcements.js';
 import { cleanupExpiredLogins } from './cleanup.js';
 import { cleanupNotifications, processOutbox } from './outbox.js';
 import { expireStalePayments, finishPaidItems } from './payments.js';
@@ -17,11 +18,12 @@ import { messagingDisabled } from '../utils/messaging.js';
 
 export const TIME_ZONE = 'Africa/Nairobi';
 
-/** Every minute: finish paid items a stopped server left half done, close reports of paid items, then send queued messages. */
+/** Every minute: finish paid items a stopped server left half done, close reports of paid items, queue an announcement that is due, then send queued messages. */
 export async function runMinuteJobs() {
     // One failing job must not hold up the others: messages still go out.
     const finished = await finishPaidItems().catch(err => { console.error('[Jobs] finishing paid items failed:', err); return 0; });
     const reportsClosed = await closePaidReports().catch(err => { console.error('[Jobs] closing payment reports failed:', err); return 0; });
+    await runAnnouncements().catch(err => console.error('[Jobs] announcements failed:', err));
     const outbox = await processOutbox();
     return { finished, reportsClosed, outbox };
 }

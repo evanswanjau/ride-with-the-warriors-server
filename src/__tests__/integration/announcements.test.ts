@@ -1,0 +1,424 @@
+/**
+ * When the announcements go out (src/services/announcements.ts): what is due, everyone once, and
+ * never at night or after someone asked to stop. Needs a local test database. Nothing is sent:
+ * the tests look at the outbox rows, or replace the delivery.
+ */
+import { createHash, randomUUID } from 'crypto';
+import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
+import { prisma } from '../../storage/prisma.js';
+import * as announcements from '../../services/announcements.js';
+import { ANNOUNCEMENT_YEAR, dueAnnouncement, runAnnouncements, sendAnnouncement } from '../../services/announcements.js';
+import { FALLBACK_EVENT, type EventRow } from '../../services/events.js';
+import { runMinuteJobs } from '../../services/jobs.js';
+import * as optOut from '../../services/optOut.js';
+import * as outbox from '../../services/outbox.js';
+import { enqueue, enqueueMany, hideLinks, MAX_ATTEMPTS, processOutbox, registerDeliverer, retryNotification } from '../../services/outbox.js';
+import { websiteUrl } from '../../utils/siteUrl.js';
+import { cleanEntries, request } from '../fixtures/entryFlows.js';
+
+const YEAR = 2027;
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+/** Monday 11 January 2027, 10:00 in Kenya. */
+const NOW = new Date('2027-01-11T07:00:00Z');
+const at = (iso: string) => new Date(iso);
+const before = (ms: number, from = NOW) => new Date(from.getTime() - ms);
+const after = (ms: number, from = NOW) => new Date(from.getTime() + ms);
+
+const OPEN = {
+    year: YEAR, name: 'Ride With The Warriors 2027', date: at('2027-05-09T00:00:00Z'), location: 'Ulinzi Sports Complex, Langata',
+    riderCap: 2000, announcementsOn: true, registrationOpensAt: before(60 * MINUTE), registrationClosesAt: null as Date | null,
+};
+const event = (over: Partial<EventRow> = {}): EventRow => ({ ...FALLBACK_EVENT, ...OPEN, ...over });
+
+describe('dueAnnouncement', () => {
+    /** The opening message has gone. */
+    const later = (over: Partial<EventRow> = {}) => event({ openingSentAt: before(DAY), registrationOpensAt: before(20 * DAY), ...over });
+
+    it('is for 2027', () => expect(ANNOUNCEMENT_YEAR).toBe(2027));
+
+    it('nothing when switched off, in another year, or when registration is not open', () => {
+        expect(dueAnnouncement(event(), 0, NOW)).toBe('opening');
+        expect(dueAnnouncement(event({ announcementsOn: false }), 0, NOW)).toBeNull();
+        for (const year of [2026, 2028]) expect(dueAnnouncement(event({ year }), 0, NOW)).toBeNull();
+        // The test run forces registration open (REGISTRATION_OPEN); only the event's own dates count here.
+        expect(dueAnnouncement(event({ registrationOpensAt: null }), 0, NOW)).toBeNull();
+        expect(dueAnnouncement(event({ registrationOpensAt: after(MINUTE) }), 0, NOW)).toBeNull();
+        expect(dueAnnouncement(event({ registrationClosesAt: NOW }), 0, NOW)).toBeNull();
+        expect(dueAnnouncement(event({ date: at('2027-01-10T00:00:00Z') }), 0, NOW)).toBeNull();
+    });
+
+    it('only from 08:00 up to 19:00 in Kenya', () => {
+        const on = (time: string) => dueAnnouncement(event({ registrationOpensAt: at('2027-01-10T21:00:00Z') }), 0, at(`2027-01-11T${time}+03:00`));
+        expect([on('00:30:00'), on('07:59:59'), on('08:00:00'), on('18:59:59'), on('19:00:00'), on('23:59:00')]).toEqual([null, null, 'opening', 'opening', null, null]);
+    });
+
+    it('opening: from 15 minutes up to 3 days after registration opened, once', () => {
+        const opened = (ms: number) => dueAnnouncement(event({ registrationOpensAt: before(ms) }), 0, NOW);
+        expect([opened(14 * MINUTE), opened(15 * MINUTE - 1), opened(15 * MINUTE), opened(3 * DAY), opened(3 * DAY + 1)]).toEqual([null, null, 'opening', 'opening', null]);
+        expect(dueAnnouncement(event({ openingSentAt: NOW }), 0, NOW)).toBeNull();
+    });
+
+    it('few places left: from 1,600 of 2,000 paid, until the ride is full, once', () => {
+        const paid = (n: number, over = {}) => dueAnnouncement(later(over), n, NOW);
+        expect([paid(1599), paid(1600), paid(1999), paid(2000), paid(2001)]).toEqual([null, 'fewPlaces', 'fewPlaces', null, null]);
+        expect(paid(1600, { fewPlacesSentAt: NOW })).toBeNull();
+        expect([paid(2, { riderCap: 3 }), paid(3, { riderCap: 4 })]).toEqual([null, null]);
+        expect(paid(4, { riderCap: 5 })).toBe('fewPlaces');
+    });
+
+    it('last week: from 7 days before closing, unless few places left has gone or the ride is full', () => {
+        const closing = (ms: number, paid = 0, over = {}) => dueAnnouncement(later({ registrationClosesAt: after(ms), ...over }), paid, NOW);
+        expect([closing(7 * DAY + MINUTE), closing(7 * DAY), closing(MINUTE)]).toEqual([null, 'lastWeek', 'lastWeek']);
+        expect(closing(DAY, 0, { fewPlacesSentAt: before(DAY) })).toBeNull();
+        expect(closing(DAY, 2000)).toBeNull();
+        expect(closing(DAY, 1600)).toBe('fewPlaces');
+    });
+
+    it('without a rider limit, places never run out, but the last week still comes', () => {
+        expect(dueAnnouncement(later({ riderCap: null }), 0, NOW)).toBeNull();
+        expect(dueAnnouncement(later({ riderCap: null }), 5000, NOW)).toBeNull();
+        expect(dueAnnouncement(later({ riderCap: null, registrationClosesAt: after(DAY) }), 5000, NOW)).toBe('lastWeek');
+    });
+
+    it('the opening message comes before the others, and none of them in the first 15 minutes', () => {
+        const over = { registrationClosesAt: after(DAY) };
+        expect(dueAnnouncement(event(over), 1600, NOW)).toBe('opening');
+        expect(dueAnnouncement(event({ ...over, registrationOpensAt: before(5 * MINUTE) }), 1600, NOW)).toBeNull();
+    });
+});
+
+describe.skipIf(!process.env.DATABASE_URL)('the announcements', () => {
+    const clean = async () => {
+        await cleanEntries();
+        await prisma.raffleTicket.deleteMany({});
+        await prisma.donation.deleteMany({});
+        await prisma.enquiry.deleteMany({});
+        await prisma.referral.deleteMany({});
+        await prisma.notifyInterest.deleteMany({});
+        await prisma.contactOptOut.deleteMany({});
+        // A 2027 event left behind would be the current event of the next test files.
+        await prisma.pricingCategory.deleteMany({ where: { eventYear: YEAR } });
+        await prisma.eventCircuit.deleteMany({ where: { eventYear: YEAR } });
+        await prisma.event.deleteMany({ where: { year: YEAR } });
+    };
+    beforeEach(async () => {
+        vi.restoreAllMocks();
+        vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        await clean();
+    });
+    afterAll(async () => {
+        vi.restoreAllMocks();
+        await clean();
+    });
+
+    const create = (over: object = {}) => prisma.event.create({ data: { ...OPEN, ...over } });
+    const change = (data: object) => prisma.event.update({ where: { year: YEAR }, data });
+    const saved = () => prisma.event.findUniqueOrThrow({ where: { year: YEAR } });
+    /** People of last year, each with an email and a phone. */
+    const people = (n: number) => prisma.enquiry.createMany({
+        data: Array.from({ length: n }, (_, i) => ({ name: `Jane ${i}`, email: `p${i}@example.com`, phone: `07110${String(i).padStart(5, '0')}`, message: 'Hi' })),
+    });
+    const riders = (n: number, over: object = {}) => prisma.registration.createMany({
+        data: Array.from({ length: n }, () => ({ id: randomUUID(), eventYear: YEAR, circuitId: 'blitz', type: 'individual', status: 'PAID' as const, firstName: 'Ada', lastName: 'Rider', totalAmount: 0, ...over })),
+    });
+    const rows = () => prisma.notification.findMany({ orderBy: [{ channel: 'asc' }, { recipient: 'asc' }] });
+    const keyOf = (slot: string, channel: string, contact: string) => `announce:2027:${slot}:${channel}:${createHash('sha256').update(contact).digest('hex').slice(0, 32)}`;
+    const oneEach = async (messages: number) => {
+        const all = await rows();
+        expect(all).toHaveLength(messages);
+        expect(new Set(all.map(r => r.recipient)).size).toBe(messages);
+    };
+    const later = { openingSentAt: before(DAY), registrationOpensAt: before(20 * DAY) };
+
+    it('a new event starts switched off, and then nothing is queued', async () => {
+        const { announcementsOn: _on, ...rest } = OPEN;
+        expect((await prisma.event.create({ data: rest })).announcementsOn).toBe(false);
+        await people(2);
+        await runAnnouncements(NOW);
+        expect(await rows()).toEqual([]);
+        expect((await saved()).openingSentAt).toBeNull();
+    });
+
+    it('the opening message: one email and one SMS each, ready for the outbox', async () => {
+        await create();
+        await people(1);
+        await runAnnouncements(NOW);
+        const [email, sms] = await rows();
+        expect(await rows()).toHaveLength(2);
+        const link = (await optOut.optOutLinks([{ contact: 'p0@example.com', channel: 'EMAIL' }])).get('p0@example.com')!;
+        const stop = (await optOut.optOutLinks([{ contact: '254711000000', channel: 'SMS' }])).get('254711000000')!;
+
+        const expiresAt = after(3 * DAY).toISOString();
+        expect(email).toMatchObject({
+            channel: 'EMAIL', recipient: 'p0@example.com', template: 'email:announcement', status: 'PENDING', attempts: 0,
+            dedupeKey: keyOf('opening', 'email', 'p0@example.com'), meta: { expiresAt },
+        });
+        expect(email.payload).toEqual({
+            from: expect.stringContaining('@'), to: 'p0@example.com', subject: 'We are back: registration for RWTW 2027 is open',
+            html: expect.stringContaining(link.page), text: expect.stringContaining(`Unsubscribe: ${link.page}`),
+            headers: { 'List-Unsubscribe': `<${link.oneClick}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' },
+        });
+
+        expect(sms).toMatchObject({ channel: 'SMS', recipient: '254711000000', template: 'sms:announcement', dedupeKey: keyOf('opening', 'sms', '254711000000'), meta: { expiresAt } });
+        const { message } = sms.payload as { message: string };
+        expect(sms.payload).toEqual({ message });
+        const [short] = await prisma.shortLink.findMany();
+        expect(short.url).toBe(`${websiteUrl()}/register`);
+        expect(message).toContain('Hi Jane, we are back!');
+        expect(message).toContain(`/s/${short.id} Stop: ${stop.page}`);
+        expect((await saved()).openingSentAt).toEqual(NOW);
+    });
+
+    it('one short link for everyone, and one log line without contacts', async () => {
+        await create();
+        await people(3);
+        await runAnnouncements(NOW);
+        await oneEach(6);
+        expect(await prisma.shortLink.count()).toBe(1);
+        const lines = vi.mocked(console.log).mock.calls.map(c => c.join(' ')).filter(l => l.includes('[Announcements]'));
+        expect(lines).toEqual(['[Announcements] opening: 3 emails, 3 SMS']);
+    });
+
+    it('opened and closed again within 15 minutes sends nothing', async () => {
+        await create({ registrationOpensAt: NOW });
+        await people(2);
+        await runAnnouncements(after(14 * MINUTE));
+        await change({ registrationClosesAt: after(14 * MINUTE) });
+        for (const minutes of [15, 60, 24 * 60]) await runAnnouncements(after(minutes * MINUTE));
+        expect(await rows()).toEqual([]);
+        expect((await saved()).openingSentAt).toBeNull();
+    });
+
+    it('runs twice, sends once, also after the outbox has forgotten the rows', async () => {
+        await create();
+        await people(2);
+        await runAnnouncements(NOW);
+        await runAnnouncements(after(MINUTE));
+        await oneEach(4);
+        await prisma.notification.deleteMany({});
+        await runAnnouncements(after(2 * MINUTE));
+        // Also when it is asked for directly, with an event read before the first run.
+        expect(await sendAnnouncement('opening', event())).toEqual({ emails: 0, sms: 0 });
+        expect(await rows()).toEqual([]);
+        expect((await saved()).openingSentAt).toEqual(NOW);
+    });
+
+    it('two copies running at the same moment send once', async () => {
+        await create();
+        await people(300);
+        await Promise.all([runAnnouncements(NOW), runAnnouncements(NOW)]);
+        await oneEach(600);
+        expect((await saved()).openingSentAt).toEqual(NOW);
+    });
+
+    it('a stopped run is finished without doubles', async () => {
+        await create();
+        await people(4);
+        for (const [channel, to] of [['EMAIL', 'p0@example.com'], ['EMAIL', 'p1@example.com'], ['SMS', '254711000000'], ['SMS', '254711000001']] as const) {
+            await enqueue({ channel, recipient: to, template: 'by-hand', payload: {}, dedupeKey: keyOf('opening', channel.toLowerCase(), to) });
+        }
+        expect(await sendAnnouncement('opening', await saved(), NOW)).toEqual({ emails: 4, sms: 4 });
+        await oneEach(8);
+        expect(await prisma.notification.count({ where: { template: 'by-hand' } })).toBe(4);
+        // Nothing is said about each message that was there already.
+        expect(vi.mocked(console.log)).not.toHaveBeenCalled();
+    });
+
+    it('a run that fails half way sets no mark, and the next one finishes it', async () => {
+        await create();
+        await people(300);
+        const real = outbox.enqueueMany;
+        let calls = 0;
+        const spy = vi.spyOn(outbox, 'enqueueMany').mockImplementation(inputs => (++calls === 3 ? Promise.reject(new Error('database gone')) : real(inputs)));
+        await expect(runAnnouncements(NOW)).rejects.toThrow('database gone');
+        const half = (await rows()).length;
+        expect(half).toBeGreaterThan(0);
+        expect(half).toBeLessThan(600);
+        expect((await saved()).openingSentAt).toBeNull();
+        spy.mockRestore();
+        await runAnnouncements(after(MINUTE));
+        await oneEach(600);
+        expect((await saved()).openingSentAt).toEqual(after(MINUTE));
+    });
+
+    it('no short link is made when no SMS is left to queue', async () => {
+        await create();
+        await people(1);
+        await enqueue({ channel: 'SMS', recipient: '254711000000', template: 'by-hand', payload: {}, dedupeKey: keyOf('opening', 'sms', '254711000000') });
+        await runAnnouncements(NOW);
+        await oneEach(2);
+        expect(await prisma.shortLink.count()).toBe(0);
+    });
+
+    it('someone who asked to stop gets nothing, and without a stop link nothing is queued', async () => {
+        await create();
+        await people(2);
+        await optOut.optOutLinks([{ contact: 'p0@example.com', channel: 'EMAIL' }]);
+        await prisma.contactOptOut.updateMany({ data: { optedOutAt: before(DAY) } });
+        const links = vi.spyOn(optOut, 'optOutLinks').mockResolvedValue(new Map());
+        await expect(runAnnouncements(NOW)).rejects.toThrow('no unsubscribe link');
+        expect(await rows()).toEqual([]);
+        expect((await saved()).openingSentAt).toBeNull();
+        links.mockRestore();
+        await runAnnouncements(NOW);
+        expect((await rows()).map(r => r.recipient)).toEqual(['p1@example.com', '254711000000', '254711000001']);
+    });
+
+    it('few places left goes once: at 1,600 paid, and not again a week before closing', async () => {
+        const closesAt = after(30 * DAY);
+        await create({ ...later, registrationClosesAt: closesAt });
+        await people(3);
+        await riders(1599);
+        await runAnnouncements(NOW);
+        expect(await rows()).toEqual([]);
+        await riders(1, { email: 'p0@example.com', phoneNumber: '0711000000' });
+        await runAnnouncements(NOW);
+        await oneEach(4); // not the rider who has a place
+        const [email] = await rows();
+        expect(email).toMatchObject({ recipient: 'p1@example.com', dedupeKey: keyOf('few', 'email', 'p1@example.com'), meta: { expiresAt: closesAt.toISOString() } });
+        expect((email.payload as { subject: string }).subject).toBe('Only 400 places left for RWTW 2027');
+        expect((await saved()).fewPlacesSentAt).toEqual(NOW);
+
+        await runAnnouncements(before(7 * DAY, closesAt));
+        await oneEach(4);
+        // Not even if the mark were lost: both use the same key.
+        await change({ fewPlacesSentAt: null, riderCap: null });
+        await runAnnouncements(before(7 * DAY, closesAt));
+        await oneEach(4);
+    });
+
+    it('one week left goes to those without a place', async () => {
+        const closesAt = after(6 * DAY);
+        await create({ ...later, riderCap: null, registrationClosesAt: closesAt });
+        await people(2);
+        await riders(1, { email: 'p0@example.com', phoneNumber: '0711000000' });
+        await runAnnouncements(NOW);
+        const all = await rows();
+        expect(all.map(r => [r.recipient, r.dedupeKey])).toEqual([
+            ['p1@example.com', keyOf('few', 'email', 'p1@example.com')], ['254711000001', keyOf('few', 'sms', '254711000001')],
+        ]);
+        expect(all[0].payload).toMatchObject({ subject: 'One week left to register for RWTW 2027' });
+        expect(all[1].meta).toEqual({ expiresAt: closesAt.toISOString() });
+    });
+
+    it('thanks goes to the confirmed riders; the numbers count what a stopped run had queued', async () => {
+        await create({ announcementsOn: false });
+        await people(2);
+        await riders(1, { email: 'r1@example.com', phoneNumber: '0722000001' });
+        await riders(1, { email: 'r2@example.com' });
+        await riders(1, { email: 'unpaid@example.com', status: 'UNPAID' });
+        await enqueue({ channel: 'EMAIL', recipient: 'r1@example.com', template: 'by-hand', payload: {}, dedupeKey: keyOf('thanks', 'email', 'r1@example.com') });
+        expect(await sendAnnouncement('thanks', await saved(), NOW)).toEqual({ emails: 2, sms: 1 });
+        expect((await rows()).map(r => r.recipient)).toEqual(['r1@example.com', 'r2@example.com', '254722000001']);
+        expect((await rows())[2].meta).toEqual({ expiresAt: after(3 * DAY).toISOString() });
+        expect((await prisma.shortLink.findFirstOrThrow()).url).toBe(websiteUrl());
+        expect((await saved()).thanksSentAt).toEqual(NOW);
+    });
+
+    it('refuses another year, and few places left without a limit or without a place', async () => {
+        await create({ riderCap: null });
+        await people(1);
+        await riders(1);
+        const wrong = await prisma.event.findUniqueOrThrow({ where: { year: 2026 } });
+        for (const kind of ['opening', 'fewPlaces', 'lastWeek', 'thanks'] as const) await expect(sendAnnouncement(kind, wrong, NOW)).rejects.toThrow('2027');
+        await expect(sendAnnouncement('fewPlaces', await saved(), NOW)).rejects.toThrow('places');
+        await change({ riderCap: 1 });
+        await expect(sendAnnouncement('fewPlaces', await saved(), NOW)).rejects.toThrow('places');
+        await expect(sendAnnouncement('lastWeek', await saved(), NOW)).rejects.toThrow('places');
+        expect(await rows()).toEqual([]);
+        expect(await saved()).toMatchObject({ openingSentAt: null, fewPlacesSentAt: null, thanksSentAt: null });
+    });
+
+    it('enqueueMany keeps the row of a key that is there already', async () => {
+        const make = (recipient: string, message: string) => ({ channel: 'SMS' as const, recipient, template: 'sms:announcement', payload: { message }, dedupeKey: recipient });
+        await enqueue(make('254711000001', 'first'));
+        await enqueueMany([make('254711000001', 'second'), make('254711000002', 'second')]);
+        expect((await rows()).map(r => r.payload)).toEqual([{ message: 'first' }, { message: 'second' }]);
+    });
+
+    it('a failing announcement does not hold up the other messages', async () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        vi.spyOn(announcements, 'runAnnouncements').mockRejectedValue(new Error('database gone'));
+        const { id } = await enqueue({ channel: 'SMS', recipient: '254711000001', template: 'sms:x', payload: { message: 'Hi' } });
+        await runMinuteJobs();
+        expect(error).toHaveBeenCalledWith('[Jobs] announcements failed:', expect.any(Error));
+        expect((await prisma.notification.findUniqueOrThrow({ where: { id } })).status).toBe('SUPPRESSED');
+    });
+
+    describe('sending them', () => {
+        const delivered: { recipient: string; payload: unknown }[] = [];
+        let broken = false;
+        beforeEach(async () => {
+            delivered.length = 0;
+            broken = false;
+            for (const channel of ['SMS', 'EMAIL'] as const) {
+                registerDeliverer(channel, async ({ recipient, payload }) => {
+                    if (broken) throw new Error('provider down');
+                    delivered.push({ recipient, payload });
+                });
+            }
+            vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+            vi.stubEnv('MESSAGING_DISABLED', 'false');
+            vi.stubEnv('SMTP_HOST', 'localhost');
+            vi.stubEnv('SMS_DRIVER', 'mailpit');
+            await create();
+            await people(1);
+            await runAnnouncements(NOW);
+        });
+        afterAll(() => { vi.unstubAllEnvs(); });
+        const work = (now: Date) => processOutbox({ now: () => now });
+        const UNSUBSCRIBE = /\/(u|api\/v1\/unsubscribe)\/(?!hidden)[\w-]{10,}/;
+
+        it('goes out with the real links, then forgets them', async () => {
+            const queued = await rows();
+            expect(await work(NOW)).toMatchObject({ sent: 2 });
+            for (const row of queued) expect(delivered).toContainEqual({ recipient: row.recipient, payload: row.payload });
+            expect(delivered.every(d => UNSUBSCRIBE.test(JSON.stringify(d.payload)))).toBe(true);
+            const [email, sms] = await rows();
+            expect(JSON.stringify([email, sms])).not.toMatch(UNSUBSCRIBE);
+            expect(email.payload).toMatchObject({ headers: { 'List-Unsubscribe': expect.stringMatching(/^<http.*\/api\/v1\/unsubscribe\/hidden>$/) } });
+            expect(hideLinks(queued.map(r => r.payload))).toEqual([email.payload, sms.payload]);
+        });
+
+        it('a failed one keeps its links, so it can be tried again', async () => {
+            const queued = await rows();
+            broken = true;
+            await prisma.notification.updateMany({ data: { attempts: MAX_ATTEMPTS - 1 } });
+            vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            expect(await work(NOW)).toMatchObject({ failed: 2 });
+            broken = false;
+            for (const row of queued) expect(await retryNotification(row.id)).toBe(true);
+            await work(after(MINUTE));
+            for (const row of queued) expect(delivered).toContainEqual({ recipient: row.recipient, payload: row.payload });
+        });
+
+        it('waits for the morning at night, also when it is tried again', async () => {
+            broken = true;
+            await work(at('2027-01-11T18:59:00+03:00'));
+            broken = false;
+            await enqueue({ channel: 'SMS', recipient: '254711000099', template: 'sms:payment-confirmed', payload: { message: 'Paid' } });
+            for (const time of ['19:00', '23:00']) await work(at(`2027-01-11T${time}:00+03:00`));
+            await work(at('2027-01-12T07:59:00+03:00'));
+            expect(delivered.map(d => d.recipient)).toEqual(['254711000099']);
+            await work(at('2027-01-12T08:00:00+03:00'));
+            expect(delivered).toHaveLength(3);
+        });
+
+        it('someone who asks to stop while it waits does not get it', async () => {
+            const email = (await rows())[0];
+            const oneClick = (await optOut.optOutLinks([{ contact: 'p0@example.com', channel: 'EMAIL' }])).get('p0@example.com')!.oneClick;
+            expect((await request.post(new URL(oneClick).pathname)).status).toBe(200);
+            expect(await work(NOW)).toMatchObject({ sent: 1, suppressed: 1 });
+            expect(delivered.map(d => d.recipient)).toEqual(['254711000000']);
+            expect(await prisma.notification.findUniqueOrThrow({ where: { id: email.id } })).toMatchObject({ status: 'SUPPRESSED', lastError: 'Asked to stop' });
+            expect(await retryNotification(email.id)).toBe(false);
+        });
+
+        it('is not sent once its time has passed', async () => {
+            await work(after(3 * DAY));
+            expect(delivered).toEqual([]);
+            expect((await rows()).every(r => r.status === 'FAILED' && r.lastError === 'Too late to send')).toBe(true);
+        });
+    });
+});
