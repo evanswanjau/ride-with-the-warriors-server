@@ -6,7 +6,7 @@ import { randomBytes } from 'crypto';
 import { prisma } from '../storage/prisma.js';
 
 /** The public address of this server. (Vite sets BASE_URL to "/", which is not one.) */
-const serverUrl = () => ([process.env.APP_URL, process.env.BASE_URL].find(u => u?.startsWith('http')) ?? 'http://localhost:4000').replace(/\/api\/v1\/?$/, '').replace(/\/$/, '');
+export const serverUrl = () => ([process.env.APP_URL, process.env.BASE_URL].find(u => u?.startsWith('http')) ?? 'http://localhost:4000').replace(/\/api\/v1\/?$/, '').replace(/\/$/, '');
 
 /** 6 random bytes: 8 characters that cannot be guessed one after another. */
 export async function createShortLink(targetUrl: string): Promise<string> {

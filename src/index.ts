@@ -42,7 +42,9 @@ import { payLinksRouter } from './routes/payLinks.js';
 import { paymentReportsRouter } from './routes/paymentReports.js';
 import { adminEventsRouter } from './routes/admin/events.js';
 import { adminWaitlistRouter } from './routes/admin/waitlist.js';
+import { adminAnnouncementsRouter } from './routes/admin/announcements.js';
 import { keepLogPrivate } from './utils/logPrivacy.js';
+import { unsubscribePageRouter, unsubscribeRouter } from './routes/unsubscribe.js';
 import { adminExportsRouter } from './routes/admin/exports.js';
 import { prisma } from './storage/prisma.js';
 import { auditAdminChanges } from './middleware/adminAudit.js';
@@ -83,6 +85,8 @@ app.use('/api/dtb', dtbCallbacksRouter);
 app.use('/api/cron', cronRouter);
 app.use('/api/sms', smsCallbacksRouter);
 app.use('/s', shortenerRouter);
+app.use('/u', unsubscribePageRouter);
+app.use('/api/v1/unsubscribe', unsubscribeRouter);
 app.use('/api/v1/referrals', referralsRouter);
 app.use('/api/v1/notify', notifyRouter);
 app.use('/api/v1/feedback', feedbackRouter);
@@ -120,6 +124,7 @@ app.use('/api/v1/admin/enquiries', adminEnquiriesRouter);
 app.use('/api/v1/admin/events', adminEventsRouter);
 app.use('/api/v1/admin/exports', adminExportsRouter);
 app.use('/api/v1/admin/waitlist', adminWaitlistRouter);
+app.use('/api/v1/admin/announcements', adminAnnouncementsRouter);
 
 // Reports unhandled errors to Sentry (no-op when SENTRY_DSN is not set).
 Sentry.setupExpressErrorHandler(app);

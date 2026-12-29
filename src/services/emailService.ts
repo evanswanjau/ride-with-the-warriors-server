@@ -8,6 +8,7 @@ import { prisma } from '../storage/prisma.js';
 import { generateRaffleTicketPdf } from './pdfService.js';
 import { enqueue, sendNow, registerDeliverer, setOutboxHooks, serializeMail, deserializeMail, type EmailPayload, type MailInput } from './outbox.js';
 import { EMAIL_FROM, SUPPORT_EMAIL, WEBSITE_URL, EmailType, RegistrationData, RaffleTicketData, EnquiryData, renderHeading, renderText, renderNote, contactUs, renderIdBlock, getEmailTemplate, escapeHtml, formatBulkEmailBody, oneLine, mailEvent, type MailEvent } from './emailLayout.js';
+import type { OptOutLink } from './optOut.js';
 import { getConfirmationEmail, getPaymentReminderEmail, getEventReminderEmail, getRaffleConfirmationEmail, RafflePaymentReminderData, getRafflePaymentReminderEmail, getEnquiryAdminEmail, getEnquiryAckEmail } from './emailTemplates.js';
 
 
@@ -380,21 +381,29 @@ export async function verifyEmailConnection(): Promise<boolean> {
   }
 }
 
-/** Queues the admin's own messages (services/bulkMessages.ts). A repeated dedupeKey is queued once. */
+/**
+ * Queues the admin's own messages (services/bulkMessages.ts). A repeated dedupeKey is queued once.
+ * News carries `unsubscribe`: the link at the end, and the mail app's own unsubscribe button.
+ */
 export async function sendBulkCustomEmail(
-  recipients: { email: string; subject: string; message: string; dedupeKey: string }[],
+  recipients: { email: string; subject: string; message: string; dedupeKey: string; unsubscribe?: OptOutLink }[],
 ): Promise<{ successCount: number; failedCount: number; errors: { email: string; error: string }[] }> {
   let successCount = 0;
   let failedCount = 0;
   const errors: { email: string; error: string }[] = [];
 
   await together(recipients, async (recipient) => {
+    const link = recipient.unsubscribe;
     // The words are the admin's own. The start of them shows in the inbox, as in any email.
-    const htmlContent = getEmailTemplate(renderText(formatBulkEmailBody(recipient.message)), escapeHtml(recipient.subject), escapeHtml(oneLine(recipient.message)), undefined, '');
+    const htmlContent = getEmailTemplate(renderText(formatBulkEmailBody(recipient.message)), escapeHtml(recipient.subject), escapeHtml(oneLine(recipient.message)), undefined, '', link?.page);
 
     try {
       await queueMail(
-        { to: recipient.email, subject: recipient.subject, text: recipient.message, html: htmlContent },
+        {
+          to: recipient.email, subject: recipient.subject, html: htmlContent,
+          text: link ? `${recipient.message}\n\nUnsubscribe: ${link.page}` : recipient.message,
+          ...(link && { headers: { 'List-Unsubscribe': `<${link.oneClick}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } }),
+        },
         { template: 'email:bulk', dedupeKey: recipient.dedupeKey },
       );
       successCount++;

@@ -11,6 +11,8 @@
  * Changes need the Events and pricing area (middleware/adminAccess.ts).
  * Only the current event (services/events.ts pickCurrent) can open registration or the raffle: new entries always go to it.
  * Feedback can be opened for any year (it follows a ride that is over).
+ * Opening registration keeps a closing time that is still ahead. While the opening message has not
+ * gone, it also starts a new opening time, so that message waits its 15 minutes (services/announcements.ts).
  * Every change is written to the admin audit log by auditAdminChanges.
  */
 import { Router, type Response } from 'express';
@@ -57,12 +59,14 @@ const createSchema = z.object({
     copyPricingFrom: yearSchema.optional(),
 }).strict();
 
-const updateSchema = z.object(editableFields).strict();
+// The switch for the announcements is not in createSchema: a new event never starts switched on.
+const updateSchema = z.object({ ...editableFields, announcementsOn: z.boolean().optional() }).strict();
 
 function adminView(event: EventRow, pricingCategories: number, current: boolean) {
     return {
         ...publicEvent(event), current, pricingCategories,
         remindersOn: event.remindersOn,
+        announcementsOn: event.announcementsOn,
         feedbackOpensAt: event.feedbackOpensAt, feedbackClosesAt: event.feedbackClosesAt,
         createdAt: event.createdAt, updatedAt: event.updatedAt,
     };
@@ -206,7 +210,13 @@ adminEventsRouter.post('/:year/:what/:action', async (req, res, next) => {
                 return res.status(400).json({ error: { code: 'NO_CIRCUITS', message: `The ${event.year} event has no circuits yet.` } });
             }
             const opensAt = event[opensKey];
-            data = { [opensKey]: opensAt && opensAt <= now ? opensAt : now, [closesKey]: null };
+            const closesAt = event[closesKey];
+            // Its own dates only: REGISTRATION_OPEN forces it open on local and test runs.
+            const startAgain = what === 'registration' && !event.openingSentAt && !registrationOpen(event, now, {});
+            data = {
+                [opensKey]: opensAt && opensAt <= now && !startAgain ? opensAt : now,
+                [closesKey]: what === 'registration' && closesAt && closesAt > now ? closesAt : null,
+            };
         } else {
             data = { [closesKey]: now };
         }

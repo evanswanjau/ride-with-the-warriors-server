@@ -662,6 +662,12 @@ model Event {
   feedbackClosesAt     DateTime?
   /// Automatic payment and ride reminders for this event (services/reminderScheduler.ts).
   remindersOn          Boolean             @default(true)
+  /// News messages to everyone about this event. Off until an admin turns it on.
+  announcementsOn      Boolean             @default(false)
+  /// When each of those messages was sent; empty = not yet.
+  openingSentAt        DateTime?
+  fewPlacesSentAt      DateTime?
+  thanksSentAt         DateTime?
   createdAt            DateTime            @default(now())
   updatedAt            DateTime            @updatedAt
   circuits             EventCircuit[]
@@ -969,4 +975,16 @@ enum PaymentReportStatus {
   REJECTED
   /// The item was paid another way.
   CLOSED
+}
+
+/// The unsubscribe link of one email address or phone number (services/optOut.ts).
+model ContactOptOut {
+  /// 72 random bits; the end of the link.
+  id         String    @id
+  /// normalizeEmail or smsNumber output (utils/identity.ts).
+  contact    String    @unique
+  channel    String // EMAIL | SMS
+  /// Set while this contact gets no news.
+  optedOutAt DateTime?
+  createdAt  DateTime  @default(now())
 }

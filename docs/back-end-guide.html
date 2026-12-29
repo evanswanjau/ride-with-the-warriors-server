@@ -129,11 +129,24 @@ code,pre{font-family:ui-monospace,Consolas,monospace;font-size:.88em}
 <div><dt>A message goes to everyone</dt><dd>Up to 300 go out each minute. Messages to one person, like a payment confirmation, go first.</dd></div>
 <div><dt>Not known yet</dt><dd>Whether an SMS reached the phone. We know only that the SMS company accepted it.</dd></div>
 </dl>
+<h3 style="margin-top:40px">News to everyone, 2027</h3>
+<p>Each goes once, by email and SMS, with an unsubscribe link. They are sent only from 8:00 to 19:00, Kenyan time. The first three are off until someone turns on the <b>announcements switch</b> on the 2027 event (Events and pricing). "Thank you" does not need it. Any change to the event, also turning the switch on, starts a new 15 minute wait for the first three. So a wrong date or limit can be corrected before anything goes out.</p>
+<dl class="facts">
+<div><dt>Registration is open</dt><dd>By itself, 15 minutes after registration opens or the event was last changed. Not if registration opened more than 3 days ago.</dd></div>
+<div><dt>Few places left</dt><dd>By itself, when 1,600 of 2,000 riders (80%) have paid. Not to those who have a place.</dd></div>
+<div><dt>One week left</dt><dd>By itself, 7 days before registration closes, only if "few places left" has not gone. Not to those who have a place.</dd></div>
+<div><dt>Thank you</dt><dd>To confirmed riders, when an admin presses send after the ride day. It does not need the switch.</dd></div>
+<div><dt>To stop one half way</dt><dd>Turn the announcements switch off. The rest is held. If you turn it on again in time, the rest goes on at once, without the 15 minute wait. This does not hold "thank you".</dd></div>
+<div><dt>Held for more than 3 days</dt><dd>People whose opening message was held for more than 3 days are not tried again. Write to them from Messages.</dd></div>
+<div><dt>Restarting the server</dt><dd>Do not restart it while an announcement is going out. A few people could get it twice.</dd></div>
+<div><dt>Going back to an older server version</dt><dd>First make sure no announcement messages are waiting. Old code ignores the hold and would send them.</dd></div>
+<div><dt>Do not use MESSAGING_DISABLED to stop one</dt><dd>It throws waiting messages away, payment confirmations too. They are not sent later.</dd></div>
+</dl>
 <h3 style="margin-top:40px">What the server does by itself each day</h3>
 <div class="day" role="img" aria-label="A day in Kenyan time: 3:15 cleaning, 5:30 ride day message, 8:00 reminders, and small checks all day"><div class="bar"></div>
 <b style="left:13.5%">3:15</b><b style="left:23%">5:30</b><b style="left:33.3%">8:00</b><span style="left:0">Midnight</span><span style="right:0">Midnight</span></div>
 <div class="scroll"><table><tr><th>When (Kenyan time)</th><th>What</th></tr>
-<tr><td>Every minute</td><td>Sends waiting messages. Finishes any payment that stopped half way. Closes a rider's payment report when the item got paid another way.</td></tr>
+<tr><td>Every minute</td><td>Sends waiting messages. Queues an announcement that is due. Finishes any payment that stopped half way. Closes a rider's payment report when the item got paid another way.</td></tr>
 <tr><td>Every 5 minutes</td><td>Asks DTB about payments with no answer. Needs the status address from DTB.</td></tr>
 <tr><td>3:15</td><td>Deletes old login codes, sessions and sent messages.</td></tr>
 <tr><td>5:30</td><td>On the ride day only: good morning message, before the first start.</td></tr>
@@ -201,7 +214,7 @@ const FIXES={
 "Raffle":["A paid ticket's number is never given to someone else","A buyer can remove unpaid tickets","A ticket keeps the price it was sold at","Buyers' emails are no longer sent to outside link sites"],
 "Speed":["Reminders to everyone are ready in 28 seconds instead of 156","Every admin list opens in under 0.14 seconds with 3,000 riders","Making all bibs no longer holds up the site","200 people paying at the same moment: no error, and no bib given twice"]};
 const NEED=[["Payments","A \"To sort out\" list: refund, match an M-Pesa code, record cash or bank, close unknown money"],["Riders","Cancel one rider, record one share, correct the category, list \"paid, no bib\""],["Ride day","\"Already given at 7:10 by Jane\", give a whole team, and a scan that opens the rider"],["Event","\"Ready to open\" checklist, and a switch for reminders"],["Messages","Failed messages with \"Try again\", and the groups for opening day"],["New lists","Waiting list, contact messages, people to tell"],["Admin login","Forgot password, change password. Hide download buttons for view-only admins"],["Website","Leave team, remove unpaid tickets, and the year on the raffle ticket print"]];
-const STEPS=[["Back up the live database","Then run the database update."],["Check who the server connects as","It must be the owner of the tables. Anyone else reads nothing."],["Add the DTB settings","The server does not start until all of them are there."],["Ask DTB for the payment status address","Without it, a payment with no answer is matched by hand."],["Set the website addresses","Links in messages and the code on each bib use them."],["Run one copy of the server","Look at the list of running programs first and remove any older copy."],["Set date, rider limit and prices for 2027","Then look at what \"Ready to open\" says is missing."],["Make sure there are two super admins","So nobody is locked out."],["Pay once for real, with a small amount","This has never been tried with the real DTB."],["Send one real SMS and one real email","Then we can also learn how to see whether an SMS arrived."],["Scan a printed bib with a phone","This has only been checked by the computer."]];
+const STEPS=[["Back up the live database","Then run the database update."],["Check who the server connects as","It must be the owner of the tables. Anyone else reads nothing."],["Add the DTB settings","The server does not start until all of them are there."],["Ask DTB for the payment status address","Without it, a payment with no answer is matched by hand."],["Set the website addresses","Links in messages and the code on each bib use them."],["Pass /u/ to the server","The web server must pass /u/ to the server, as it does /s/. APP_URL must be the public address of the server. Unsubscribe links use both."],["Run one copy of the server","Look at the list of running programs first and remove any older copy."],["Set date, rider limit and prices for 2027","Then look at what \"Ready to open\" says is missing."],["Turn announcements on when ready","Look at the preview of each first. It takes effect after 15 minutes. The opening message goes only if that is within 3 days of opening."],["Make sure there are two super admins","So nobody is locked out."],["Pay once for real, with a small amount","This has never been tried with the real DTB."],["Send one real SMS and one real email","Then we can also learn how to see whether an SMS arrived."],["Scan a printed bib with a phone","This has only been checked by the computer."]];
 const API=[
 ["Log in and account", "POST", "/api/v1/auth/start", "anyone", "Sends a 6-digit login code by SMS or email. A new person gives their name too.", "{\"identifier\":\"0712345678\",\"firstName\":\"Jane\",\"lastName\":\"Doe\"}"],
 ["Log in and account", "POST", "/api/v1/auth/verify", "anyone", "Checks the code and logs in. Five guesses per code.", "{\"identifier\":\"0712345678\",\"code\":\"123456\"}"],
@@ -262,6 +275,10 @@ const API=[
 ["Raffle, donations and forms", "POST", "/api/v1/feedback", "anyone", "Feedback after the ride.", "{\"role\":\"CYCLIST\",\"rating\":5,\"highlights\":\"The route\"}"],
 ["Raffle, donations and forms", "GET", "/api/v1/gallery", "anyone", "Published photos by album.", ""],
 ["Raffle, donations and forms", "GET", "/s/:id", "anyone", "Our own short links.", ""],
+["Raffle, donations and forms", "GET", "/u/:id", "link", "The unsubscribe link in news messages. Goes to the website's page. Changes nothing.", ""],
+["Raffle, donations and forms", "GET", "/api/v1/unsubscribe/:id", "link", "Who the link is for, half hidden, and whether news is stopped.", ""],
+["Raffle, donations and forms", "POST", "/api/v1/unsubscribe/:id", "link", "Stops news to that email or phone. Payment and ride messages still come.", ""],
+["Raffle, donations and forms", "DELETE", "/api/v1/unsubscribe/:id", "link", "Starts the news again.", ""],
 ["Admin: riders and entries", "GET", "/api/v1/admin/registrations", "viewer", "The riders list: search, filters, sorting, pages. bib=missing shows paid riders with no bib. Needs Registrations.", ""],
 ["Admin: riders and entries", "GET", "/api/v1/admin/registrations/options", "viewer", "How many riders each filter would show. Needs Registrations or Messages.", ""],
 ["Admin: riders and entries", "GET", "/api/v1/admin/registrations/counts", "viewer", "How many riders the same filters find, per status. Needs Registrations or Messages.", ""],
@@ -331,6 +348,9 @@ const API=[
 ["Admin: messages", "GET", "/api/v1/admin/email/sms-balance", "viewer", "SMS credit left. Needs Messages.", ""],
 ["Admin: messages", "GET", "/api/v1/admin/email/test-connection", "viewer", "Whether the email service answers. Needs Messages.", ""],
 ["Admin: messages", "GET", "/api/v1/admin/notify", "viewer", "People who asked to be told when registration opens. Needs Messages.", ""],
+["Admin: messages", "GET", "/api/v1/admin/announcements", "viewer", "The 2027 announcements: the switch, when each went, and how many would get it now. Needs Messages.", ""],
+["Admin: messages", "GET", "/api/v1/admin/announcements/:kind/preview", "viewer", "One as Jane would get it: opening, fewPlaces, lastWeek or thanks. Sends nothing. Needs Messages.", ""],
+["Admin: messages", "POST", "/api/v1/admin/announcements/thanks/send", "admin", "Sends thank you to confirmed riders, once, after the ride day. Needs Messages.", ""],
 ["Admin: messages", "GET", "/api/v1/admin/enquiries", "viewer", "Contact form messages. Needs Messages.", ""],
 ["Admin: messages", "PATCH", "/api/v1/admin/enquiries/:id", "admin", "Marks one done. Needs Messages.", "{\"done\":true}"],
 ["Admin: messages", "GET", "/api/v1/admin/feedback", "viewer", "Feedback. Needs Messages.", ""],
@@ -338,7 +358,7 @@ const API=[
 ["Admin: event, numbers and people", "GET", "/api/v1/admin/dashboard/latest", "viewer", "The newest entries and payments. Needs Registrations or Money.", ""],
 ["Admin: event, numbers and people", "GET", "/api/v1/admin/events", "viewer", "All years. Any admin.", ""],
 ["Admin: event, numbers and people", "POST", "/api/v1/admin/events", "admin", "Makes a new year, with last year's prices and a limit of 2,000. Needs Events and pricing.", "{\"year\":2028}"],
-["Admin: event, numbers and people", "PATCH", "/api/v1/admin/events/:year", "admin", "Changes date, place, prices, limits and reminders. Needs Events and pricing.", "{\"date\":\"2027-07-04\",\"riderCap\":2000,\"remindersOn\":true}"],
+["Admin: event, numbers and people", "PATCH", "/api/v1/admin/events/:year", "admin", "Changes date, place, prices, limits, reminders and the announcements switch. Needs Events and pricing.", "{\"date\":\"2027-05-09\",\"riderCap\":2000,\"remindersOn\":true,\"announcementsOn\":true}"],
 ["Admin: event, numbers and people", "GET", "/api/v1/admin/events/:year/readiness", "viewer", "What is still missing before opening. Needs Events and pricing.", ""],
 ["Admin: event, numbers and people", "POST", "/api/v1/admin/events/:year/:what/:action", "admin", "Opens or closes registration, raffle or feedback, for example /2027/registration/open. Needs Events and pricing.", ""],
 ["Admin: event, numbers and people", "POST", "/api/v1/admin/auth/login", "anyone", "Admin login.", "{\"email\":\"…\",\"password\":\"…\"}"],

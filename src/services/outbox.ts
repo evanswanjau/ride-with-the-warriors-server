@@ -18,8 +18,12 @@
  *   with the normal retry delays.
  * - sendNow() is for login codes: it sends at once (codes expire in 10 minutes) and
  *   records the row with a redacted payload, so the code is never stored.
- * - Links that open something without a password (LINK below) are hidden from admins and
- *   forgotten once the message is sent.
+ * - Links that open something without a password, and unsubscribe links (LINK below), are hidden
+ *   from admins and forgotten once the message is sent.
+ * - Announcements (services/announcements.ts) wait for the day when it is night in Kenya, also
+ *   when they are tried again, and are not sent to someone who asked to stop in the meantime.
+ *   They also wait while announcements are switched off or registration is closed
+ *   (services/announcementHold.ts). Waiting uses up no attempt.
  * - expiresAt: a message that makes no sense later ("the ride is tomorrow") is not sent after it.
  * - MESSAGING_DISABLED=true: rows are still written, but end as SUPPRESSED and nothing
  *   leaves the server.
@@ -29,6 +33,8 @@ import { AsyncLocalStorage } from 'async_hooks';
 import type { Notification, Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
 import { messagingDisabled, logSuppressed } from '../utils/messaging.js';
+import { newsHours, slotPrefix, slotsToSend } from './announcementHold.js';
+import { optedOut } from './optOut.js';
 
 export type Channel = 'EMAIL' | 'SMS';
 
@@ -37,6 +43,8 @@ export type SerializedAttachment = { filename?: string; contentType?: string; en
 export type EmailPayload = {
     from?: string; to: string | string[]; cc?: string | string[]; bcc?: string | string[]; replyTo?: string;
     subject?: string; text?: string; html?: string; attachments?: SerializedAttachment[];
+    /** Extra mail headers, e.g. List-Unsubscribe. */
+    headers?: Record<string, string>;
 };
 
 /** Delay before attempt n+1, indexed by the number of attempts made so far minus one. */
@@ -45,8 +53,10 @@ export const MAX_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
 /** Messages sent at the same time, and the most in one run (one run a minute). */
 export const SEND_TOGETHER = 10;
 const RUN_LIMIT = 300;
+const ANNOUNCEMENTS = ['sms:announcement', 'email:announcement'];
 /** Messages to everyone: sent after the ones to one person. */
 const BULK_TEMPLATES = ['sms:bulk', 'email:bulk'];
+const TOO_LATE = 'Too late to send';
 /** A SENDING row older than this was left by a worker that died; it is put back in the queue. */
 export const STUCK_AFTER_MS = 10 * 60_000;
 /** SENT and SUPPRESSED rows are deleted after this long (daily cleanup). */
@@ -57,8 +67,8 @@ export const KEEP_SENT_MS = 90 * 24 * 3600_000;
  */
 export const IMMEDIATE_TEMPLATE = 'otp';
 
-/** A team invite, pay link or admin invite: whoever has the last part can use it. */
-const LINK = /\/(join|pay|admin\/invite)\/[\w-]{10,}/g;
+/** A team invite, pay link, admin invite or unsubscribe link (both its addresses): whoever has the last part can use it. */
+const LINK = /\/(join|pay|admin\/invite|u|api\/v1\/unsubscribe)\/[\w-]{10,}/g;
 
 /** The same payload with secret links blanked out. */
 export function hideLinks<T>(payload: T): T {
@@ -110,6 +120,17 @@ export type EnqueueInput = {
 
 export type EnqueueResult = { id: string; queued: boolean };
 
+/** The row of a queued message. */
+const rowOf = (input: EnqueueInput, dedupeKey: string) => ({
+    channel: input.channel,
+    recipient: input.recipient.slice(0, 500),
+    template: input.template,
+    payload: input.payload as Prisma.InputJsonValue,
+    dedupeKey,
+    meta: (input.expiresAt ? { ...input.meta, expiresAt: input.expiresAt.toISOString() } : input.meta) as Prisma.InputJsonValue | undefined,
+    nextAttemptAt: input.notBefore ?? new Date(),
+});
+
 const isUniqueViolation = (err: unknown) => (err as { code?: string })?.code === 'P2002';
 
 /** Queues a message. With a dedupeKey that already exists, nothing new is queued. */
@@ -117,15 +138,7 @@ export async function enqueue(input: EnqueueInput): Promise<EnqueueResult> {
     const dedupeKey = input.dedupeKey ?? `once:${randomUUID()}`;
     try {
         const row = await prisma.notification.create({
-            data: {
-                channel: input.channel,
-                recipient: input.recipient.slice(0, 500),
-                template: input.template,
-                payload: input.payload as Prisma.InputJsonValue,
-                dedupeKey,
-                meta: (input.expiresAt ? { ...input.meta, expiresAt: input.expiresAt.toISOString() } : input.meta) as Prisma.InputJsonValue | undefined,
-                nextAttemptAt: input.notBefore ?? new Date(),
-            },
+            data: rowOf(input, dedupeKey),
             select: { id: true },
         });
         collecting.getStore()?.push(row.id);
@@ -136,6 +149,16 @@ export async function enqueue(input: EnqueueInput): Promise<EnqueueResult> {
         console.log(`[Outbox] ${input.template} to ${mask(input.recipient)} already queued (${dedupeKey}); skipped`);
         return { id: existing?.id ?? '', queued: false };
     }
+}
+
+export type KeyedInput = EnqueueInput & { dedupeKey: string };
+
+/**
+ * Queues a few hundred messages in one go, all or none of them. A key that is there already, also
+ * from another run at the same moment, keeps its row. The worker sends them: sendRightAway does not.
+ */
+export async function enqueueMany(inputs: KeyedInput[]): Promise<void> {
+    await prisma.notification.createMany({ data: inputs.map(input => rowOf(input, input.dedupeKey)), skipDuplicates: true });
 }
 
 /** Which of these keys were queued before. */
@@ -196,6 +219,28 @@ export function setOutboxHooks(h: Hooks) {
     Object.assign(hooks, h);
 }
 
+/** The messages to everyone that may go out in this run: the announcements that are held stay out. */
+async function bulkToSend(now: Date): Promise<Prisma.NotificationWhereInput> {
+    const bulk = { template: { in: BULK_TEMPLATES } };
+    const announcements = { template: { in: ANNOUNCEMENTS } };
+    if (!newsHours(now)) return bulk;
+    if (!await prisma.notification.findFirst({ where: { status: 'PENDING', nextAttemptAt: { lte: now }, ...announcements }, select: { id: true } })) return bulk;
+    const slots = await slotsToSend(now).catch(err => {
+        console.error('[Outbox] could not read the event; announcements wait:', errorText(err));
+        return [];
+    });
+    return { OR: [bulk, ...slots.map(slot => ({ ...announcements, dedupeKey: { startsWith: slotPrefix(slot) } }))] };
+}
+
+/** Announcements whose time has passed end here, so that held ones do not wait for ever. Returns how many. */
+async function endLateAnnouncements(now: Date): Promise<number> {
+    const { count } = await prisma.notification.updateMany({
+        where: { status: 'PENDING', template: { in: ANNOUNCEMENTS }, meta: { path: ['expiresAt'], lte: now.toISOString() } },
+        data: { status: 'FAILED', lastError: TOO_LATE },
+    });
+    return count;
+}
+
 /**
  * Sends due rows. Stops after `limit` rows or `budgetMs`, whichever comes first, so a
  * serverless invocation finishes in time; the rest wait for the next run.
@@ -219,15 +264,15 @@ export async function processOutbox(opts: { limit?: number; budgetMs?: number; n
         data: { status: 'FAILED', lastError: 'Worker stopped while sending' },
     });
     result.reclaimed = stuck.count;
-    result.failed += stuckGiveUp.count;
+    result.failed += stuckGiveUp.count + await endLateAnnouncements(now());
 
-    const dueRows = (template: Prisma.StringFilter, take: number) => prisma.notification.findMany({
-        where: { status: 'PENDING', nextAttemptAt: { lte: now() }, template },
+    const dueRows = (which: Prisma.NotificationWhereInput, take: number) => prisma.notification.findMany({
+        where: { status: 'PENDING', nextAttemptAt: { lte: now() }, ...which },
         orderBy: { nextAttemptAt: 'asc' },
         take,
     });
-    const due = await dueRows({ notIn: BULK_TEMPLATES }, limit);
-    if (due.length < limit) due.push(...await dueRows({ in: BULK_TEMPLATES }, limit - due.length));
+    const due = await dueRows({ template: { notIn: [...BULK_TEMPLATES, ...ANNOUNCEMENTS] } }, limit);
+    if (due.length < limit) due.push(...await dueRows(await bulkToSend(now()), limit - due.length));
 
     const sendOne = async (row: Notification) => {
         const claim = await prisma.notification.updateMany({
@@ -290,12 +335,17 @@ function isTooLate(meta: unknown, now: Date): boolean {
 async function sendClaimed(row: Notification, now: () => Date, timeoutMs?: number): Promise<RowOutcome> {
     const attempts = row.attempts + 1;
     if (isTooLate(row.meta, now())) {
-        await prisma.notification.update({ where: { id: row.id }, data: { status: 'FAILED', lastError: 'Too late to send' } });
+        await prisma.notification.update({ where: { id: row.id }, data: { status: 'FAILED', lastError: TOO_LATE } });
         return 'failed';
     }
     if (messagingDisabled(row.channel === 'EMAIL' ? 'email' : 'sms')) {
         logSuppressed(row.channel === 'EMAIL' ? 'email' : 'sms', 1, row.template);
         await prisma.notification.update({ where: { id: row.id }, data: { status: 'SUPPRESSED', ...withoutLinks(row) } });
+        return 'suppressed';
+    }
+    // It can wait for hours: they may have asked to stop since it was queued.
+    if (ANNOUNCEMENTS.includes(row.template) && (await optedOut([row.recipient])).size) {
+        await prisma.notification.update({ where: { id: row.id }, data: { status: 'SUPPRESSED', lastError: 'Asked to stop', ...withoutLinks(row) } });
         return 'suppressed';
     }
     try {
@@ -419,7 +469,7 @@ export function serializeMail(mail: MailInput): EmailPayload {
     }
     const payload: EmailPayload = {
         from: mail.from, to: mail.to as EmailPayload['to'], cc: mail.cc, bcc: mail.bcc, replyTo: mail.replyTo,
-        subject: mail.subject, text: mail.text, html: mail.html,
+        subject: mail.subject, text: mail.text, html: mail.html, headers: mail.headers,
         ...(attachments.length ? { attachments } : {}),
     };
     // JSON drops undefined keys, so the stored row only has what was set.

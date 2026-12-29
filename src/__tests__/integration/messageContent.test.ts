@@ -34,6 +34,10 @@ describe.skipIf(!process.env.DATABASE_URL)('what messages say', () => {
         await prisma.emailLog.deleteMany({});
         await prisma.enquiry.deleteMany({});
         await prisma.notifyInterest.deleteMany({});
+        await prisma.raffleTicket.deleteMany({});
+        await prisma.donation.deleteMany({});
+        await prisma.referral.deleteMany({});
+        await prisma.contactOptOut.deleteMany({});
         await prisma.pricingCategory.deleteMany({ where: { eventYear: YEAR } });
         await prisma.eventCircuit.deleteMany({ where: { eventYear: YEAR } });
         await prisma.event.deleteMany({ where: { year: YEAR } });
@@ -172,19 +176,18 @@ describe.skipIf(!process.env.DATABASE_URL)('what messages say', () => {
             expect(p.sampleRecipients.map((r: { compiledMessage: string }) => r.compiledMessage)).toEqual(['Hi Jane, registration is open.', 'Hi Friend, registration is open.']);
         });
 
-        it('get one invitation together with last year\'s riders, and nobody who already entered', async () => {
-            await ask('ada@example.com', 'A.');
+        it('get one opening message each, together with everyone else we know', async () => {
+            await ask('ada@example.com', 'A');
             await ask('new@example.com', 'New');
-            await ask('entered@example.com', 'In');
             await old({ email: 'Ada@example.com', phoneNumber: '0711000001', firstName: 'Ada' });
             await old({ email: 'child@example.com', phoneNumber: '0711000001', firstName: 'Child' });
-            await old({ email: 'entered2@example.com', phoneNumber: '0711000009' });
             await old({ email: 'gone@example.com', status: 'CANCELLED' });
             await old({ email: 'entered@example.com', phoneNumber: '+254711000009', status: 'UNPAID' }, YEAR);
             const p = await plan({ targetEntity: 'opening' });
-            // Ada (both), her child's other email, New. Not twice to one phone.
-            expect(p).toMatchObject({ emailCount: 3, smsCount: 1 });
-            expect(p.sampleRecipients.map((r: { email: string }) => r.email).sort()).toEqual(['ada@example.com', 'child@example.com', 'new@example.com']);
+            // One per email and one per phone: also a cancelled rider and one who entered already.
+            expect(p).toMatchObject({ emailCount: 5, smsCount: 2, recipientsCount: 7, optedOutCount: 0 });
+            const emails = await plan({ targetEntity: 'opening', mode: 'email' });
+            expect(emails.sampleRecipients.map((r: { email: string }) => r.email).sort()).toEqual(['ada', 'child', 'entered', 'gone', 'new'].map(n => `${n}@example.com`));
         });
     });
 

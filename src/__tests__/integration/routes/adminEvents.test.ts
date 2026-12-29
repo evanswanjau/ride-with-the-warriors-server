@@ -62,4 +62,57 @@ describe.skipIf(!hasDb)('Admin events: who can change them', () => {
         const list = await request.get('/api/v1/admin/events').set(headers);
         expect(list.body.events[0]).toMatchObject({ year: YEAR, current: true, feedbackOpensAt: '2027-05-10T06:00:00.000Z', feedbackClosesAt: null });
     });
+
+    describe('the Open button', () => {
+        const DAY = 24 * 3600_000;
+        const ago = (ms: number) => new Date(Date.now() - ms);
+        const ahead = (ms: number) => new Date(Date.now() + ms);
+        const make = async (data: object) => {
+            const { headers } = await adminWith('super_admin');
+            // Prices and circuits are copied from 2026.
+            expect((await request.post('/api/v1/admin/events').set(headers).send({ year: YEAR, date: `${new Date().getUTCFullYear() + 1}-12-01` })).status).toBe(201);
+            await prisma.event.update({ where: { year: YEAR }, data });
+            return async (what = 'registration', action = 'open') => {
+                const res = await request.post(`/api/v1/admin/events/${YEAR}/${what}/${action}`).set(headers);
+                expect(res.status).toBe(200);
+                return prisma.event.findUniqueOrThrow({ where: { year: YEAR } });
+            };
+        };
+        const isNow = (d: Date | null) => expect(Math.abs(Date.now() - d!.getTime())).toBeLessThan(10_000);
+
+        it('keeps a closing time that is ahead, and removes one that has passed', async () => {
+            const closesAt = ahead(30 * DAY);
+            const press = await make({ registrationClosesAt: closesAt });
+            expect((await press()).registrationClosesAt).toEqual(closesAt);
+            await prisma.event.update({ where: { year: YEAR }, data: { registrationClosesAt: ago(1000) } });
+            expect((await press()).registrationClosesAt).toBeNull();
+        });
+
+        it('opened by mistake, closed, and opened for real: the opening time starts again', async () => {
+            const press = await make({ registrationOpensAt: ago(4 * DAY), registrationClosesAt: ago(3 * DAY) });
+            const event = await press();
+            isNow(event.registrationOpensAt);
+            expect(event.registrationClosesAt).toBeNull();
+        });
+
+        it('keeps the opening time when registration is open, or the opening message has gone', async () => {
+            const opensAt = ago(4 * DAY);
+            const press = await make({ registrationOpensAt: opensAt });
+            expect((await press()).registrationOpensAt).toEqual(opensAt);
+            await prisma.event.update({ where: { year: YEAR }, data: { registrationClosesAt: ago(DAY), openingSentAt: ago(3 * DAY) } });
+            expect((await press()).registrationOpensAt).toEqual(opensAt);
+        });
+
+        it('before the opening time, it opens now', async () => {
+            const press = await make({ registrationOpensAt: ahead(DAY) });
+            isNow((await press()).registrationOpensAt);
+        });
+
+        it('the raffle and feedback stay as they were: the closing time goes, the opening time stays', async () => {
+            const opensAt = ago(4 * DAY);
+            const press = await make({ raffleOpensAt: opensAt, raffleClosesAt: ahead(DAY), feedbackOpensAt: opensAt, feedbackClosesAt: ago(DAY) });
+            expect(await press('raffle')).toMatchObject({ raffleOpensAt: opensAt, raffleClosesAt: null });
+            expect(await press('feedback')).toMatchObject({ feedbackOpensAt: opensAt, feedbackClosesAt: null });
+        });
+    });
 });

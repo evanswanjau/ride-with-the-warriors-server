@@ -130,6 +130,13 @@ export const donationLimiter = limiter({ windowMs: 15 * MINUTE, max: 20, what: '
 export const enquiryIpLimiter = limiter({ windowMs: HOUR, max: 40, what: CONNECTION });
 export const enquiryLimiter = limiter({ windowMs: HOUR, max: 5, what: `Too many messages. You can also call ${SUPPORT_PHONE}`, who: bodyContact('email') });
 
+/**
+ * Unsubscribe (POST and DELETE). High on purpose: mail providers press "unsubscribe" for many
+ * people from a few addresses, and a refused press means more unwanted messages. The ids are
+ * 72 random bits, so guessing is no risk.
+ */
+export const unsubscribeIpLimiter = limiter({ windowMs: HOUR, max: 2000, what: CONNECTION });
+
 /** Feedback and notify-me forms: 200 per hour per IP, 10 per hour per email. */
 export const publicFormIpLimiter = limiter({ windowMs: HOUR, max: 200, what: CONNECTION });
 export const publicFormLimiter = limiter({
