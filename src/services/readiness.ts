@@ -1,10 +1,11 @@
 /** "Ready to open": what must be in place before registration for a year opens (admin Events page). */
 import { prisma } from '../storage/prisma.js';
+import { ANNOUNCEMENT_YEAR } from './announcementHold.js';
 import { circuitsForYear } from './circuits.js';
 import type { EventRow } from './events.js';
 import { parseBibRange } from './numbering.js';
 
-export type ReadinessCheck = { key: 'date' | 'place' | 'riderCap' | 'circuits' | 'prices' | 'bibRanges'; ok: boolean; message: string };
+export type ReadinessCheck = { key: 'date' | 'place' | 'riderCap' | 'circuits' | 'prices' | 'bibRanges' | 'announcements'; ok: boolean; message: string };
 
 export async function readiness(event: EventRow): Promise<{ ready: boolean; checks: ReadinessCheck[] }> {
     const [circuits, prices] = await Promise.all([
@@ -33,5 +34,10 @@ export async function readiness(event: EventRow): Promise<{ ready: boolean; chec
         check('prices', prices.length > 0 && unpriced.length === 0, 'Every circuit has its prices.', unpriced.length ? `No price for: ${unpriced.join(', ')}.` : 'This year has no prices.'),
         check('bibRanges', badRanges.length === 0, 'Bib numbers are set up.', `Bib numbers need fixing: ${badRanges.join('; ')}.`),
     ];
+    // Only the year the announcements are written for.
+    if (event.year === ANNOUNCEMENT_YEAR) {
+        checks.push(check('announcements', event.announcementsOn || !!event.openingSentAt,
+            'The opening-day message goes out by itself.', 'The opening-day message is switched off. Turn on announcements to send it.'));
+    }
     return { ready: checks.every(c => c.ok), checks };
 }

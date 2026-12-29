@@ -59,12 +59,14 @@ const createSchema = z.object({
     copyPricingFrom: yearSchema.optional(),
 }).strict();
 
-const updateSchema = z.object(editableFields).strict();
+// The switch for the announcements is not in createSchema: a new event never starts switched on.
+const updateSchema = z.object({ ...editableFields, announcementsOn: z.boolean().optional() }).strict();
 
 function adminView(event: EventRow, pricingCategories: number, current: boolean) {
     return {
         ...publicEvent(event), current, pricingCategories,
         remindersOn: event.remindersOn,
+        announcementsOn: event.announcementsOn,
         feedbackOpensAt: event.feedbackOpensAt, feedbackClosesAt: event.feedbackClosesAt,
         createdAt: event.createdAt, updatedAt: event.updatedAt,
     };

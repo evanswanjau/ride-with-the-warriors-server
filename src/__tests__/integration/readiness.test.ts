@@ -55,8 +55,8 @@ describe.skipIf(!process.env.DATABASE_URL)('ready to open', () => {
 
     it('lists what is missing, in the order to fix it', async () => {
         await create({ riderCap: null });
-        expect(await readiness()).toEqual({ ready: false, failing: ['date', 'place', 'riderCap'] });
-        await request.patch(`/api/v1/admin/events/${YEAR}`).set(headers).send({ date: '2027-07-04', location: 'Ulinzi', riderCap: 2000 });
+        expect(await readiness()).toEqual({ ready: false, failing: ['date', 'place', 'riderCap', 'announcements'] });
+        await request.patch(`/api/v1/admin/events/${YEAR}`).set(headers).send({ date: '2027-07-04', location: 'Ulinzi', riderCap: 2000, announcementsOn: true });
         expect(await readiness()).toEqual({ ready: true, failing: [] });
         expect((await request.get('/api/v1/admin/events/2031/readiness').set(headers)).status).toBe(404);
     });
@@ -65,7 +65,7 @@ describe.skipIf(!process.env.DATABASE_URL)('ready to open', () => {
         await create({ date: '2027-07-04', location: 'Ulinzi' });
         await prisma.pricingCategory.deleteMany({ where: { eventYear: YEAR, circuitId: 'recon', type: 'team' } });
         await prisma.pricingCategory.updateMany({ where: { eventYear: YEAR, categoryName: 'Cubs' }, data: { regRange: 'C250–C320' } });
-        expect((await readiness()).failing).toEqual(['prices', 'bibRanges']);
+        expect((await readiness()).failing).toEqual(['prices', 'bibRanges', 'announcements']);
         await prisma.eventCircuit.deleteMany({ where: { eventYear: YEAR } });
         expect((await readiness()).failing).toContain('circuits');
     });

@@ -79,7 +79,9 @@ describe.skipIf(!hasDb)('Money hidden, desks kept small', () => {
     it('no address gives an amount to someone who has everything but Money', async () => {
         const areas = AREAS.filter(a => a !== 'money');
         const headers = await as(...areas);
-        const addresses = ACCESS.filter(([m, path, rule]) => m.includes('GET') && !rule.superOnly && !path.includes('*') && mayAsk({ role: 'admin', areas }, 'GET', path)).map(([, path]) => path)
+        const addresses = ACCESS.filter(([m, path, rule]) => m.includes('GET') && !rule.superOnly && !path.includes('*')
+            // Only 2027 has announcements (counts and fixed words, no amounts): see routes/adminAnnouncements.test.ts.
+            && !path.startsWith('/announcements') && mayAsk({ role: 'admin', areas }, 'GET', path)).map(([, path]) => path)
             .concat('/notifications/AMH-note', '/notifications/summary', '/email/logs', `/email/logs/${PAID}`);
         expect(addresses.length).toBeGreaterThan(20);
         const keys = new RegExp(`"(${[...MONEY_KEYS].join('|')})":`);

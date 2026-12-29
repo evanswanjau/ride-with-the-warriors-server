@@ -56,6 +56,9 @@ const SLOTS = {
     thanks: { slot: 'thanks', mark: 'thanksSentAt' },
 } as const satisfies Record<AnnouncementKind, { slot: string; mark: keyof EventRow }>;
 
+/** "Few places left" goes once this many riders have a place: 80% of the limit, 1,600 of 2,000. */
+export const fewPlacesFrom = (riderCap: number) => Math.ceil(riderCap * 4 / 5);
+
 /** Which announcement must go out now, if any. `paid`: the riders who have a place. */
 export function dueAnnouncement(event: EventRow, paid: number, now: Date): 'opening' | 'fewPlaces' | 'lastWeek' | null {
     if (!event.announcementsOn || event.year !== ANNOUNCEMENT_YEAR || !newsHours(now)) return null;
@@ -67,8 +70,7 @@ export function dueAnnouncement(event: EventRow, paid: number, now: Date): 'open
 
     const { riderCap, registrationClosesAt: closesAt } = event;
     if (event.fewPlacesSentAt || (riderCap !== null && paid >= riderCap)) return null;
-    // 80% of the places: 1,600 of 2,000.
-    if (riderCap !== null && paid >= Math.ceil(riderCap * 4 / 5)) return 'fewPlaces';
+    if (riderCap !== null && paid >= fewPlacesFrom(riderCap)) return 'fewPlaces';
     return closesAt && closesAt.getTime() - now.getTime() <= 7 * DAY ? 'lastWeek' : null;
 }
 
