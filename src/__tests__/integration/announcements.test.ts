@@ -384,7 +384,14 @@ describe.skipIf(!process.env.DATABASE_URL)('the announcements', () => {
         expect((await saved()).openingSentAt).toEqual(after(MINUTE));
     });
 
+    /** What is queued is due at the real time, so these tests, which send at NOW, set the clock there. */
+    const clockAtNow = () => {
+        beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: NOW }); });
+        afterEach(() => { vi.useRealTimers(); });
+    };
+
     describe('sending them', () => {
+        clockAtNow();
         beforeEach(async () => {
             vi.spyOn(console, 'warn').mockImplementation(() => undefined);
             await create();
@@ -447,6 +454,7 @@ describe.skipIf(!process.env.DATABASE_URL)('the announcements', () => {
     });
 
     describe('stopping them', () => {
+        clockAtNow();
         const work = (now: Date, limit?: number) => processOutbox({ now: () => now, limit });
         const statuses = async () => (await rows()).map(r => r.status);
         const soon = after(5 * MINUTE);

@@ -150,7 +150,7 @@ describe.skipIf(!process.env.DATABASE_URL)('admin: announcements', () => {
     it('thank you: not before the ride day is over, or without a date', async () => {
         await create();
         await riders(1, { email: 'r1@example.com' });
-        for (const date of [EVENT.date, new Date(new Date().toISOString().slice(0, 10)), null]) {
+        for (const date of [ahead(30 * DAY), new Date(new Date().toISOString().slice(0, 10)), null]) {
             await change({ date });
             const res = await send();
             expect([res.status, res.body.error.code]).toEqual([409, 'RIDE_NOT_OVER']);
