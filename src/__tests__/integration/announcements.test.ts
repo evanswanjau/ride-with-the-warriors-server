@@ -4,12 +4,13 @@
  * the tests look at the outbox rows, or replace the delivery.
  */
 import { createHash, randomUUID } from 'crypto';
-import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
 import { prisma } from '../../storage/prisma.js';
 import * as announcements from '../../services/announcements.js';
 import { ANNOUNCEMENT_YEAR, dueAnnouncement, runAnnouncements, sendAnnouncement } from '../../services/announcements.js';
 import { FALLBACK_EVENT, type EventRow } from '../../services/events.js';
 import { runMinuteJobs } from '../../services/jobs.js';
+import * as hold from '../../services/announcementHold.js';
 import * as optOut from '../../services/optOut.js';
 import * as outbox from '../../services/outbox.js';
 import { enqueue, enqueueMany, hideLinks, MAX_ATTEMPTS, processOutbox, registerDeliverer, retryNotification } from '../../services/outbox.js';
@@ -89,6 +90,8 @@ describe('dueAnnouncement', () => {
 });
 
 describe.skipIf(!process.env.DATABASE_URL)('the announcements', () => {
+    const delivered: { recipient: string; payload: unknown }[] = [];
+    let broken = false;
     const clean = async () => {
         await cleanEntries();
         await prisma.raffleTicket.deleteMany({});
@@ -105,8 +108,21 @@ describe.skipIf(!process.env.DATABASE_URL)('the announcements', () => {
     beforeEach(async () => {
         vi.restoreAllMocks();
         vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        // Messaging is "on", but the delivery is replaced, and the lock would only reach Mailpit.
+        delivered.length = 0;
+        broken = false;
+        for (const channel of ['SMS', 'EMAIL'] as const) {
+            registerDeliverer(channel, async ({ recipient, payload }) => {
+                if (broken) throw new Error('provider down');
+                delivered.push({ recipient, payload });
+            });
+        }
+        vi.stubEnv('MESSAGING_DISABLED', 'false');
+        vi.stubEnv('SMTP_HOST', 'localhost');
+        vi.stubEnv('SMS_DRIVER', 'mailpit');
         await clean();
     });
+    afterEach(() => { vi.unstubAllEnvs(); });
     afterAll(async () => {
         vi.restoreAllMocks();
         await clean();
@@ -273,19 +289,21 @@ describe.skipIf(!process.env.DATABASE_URL)('the announcements', () => {
         await runAnnouncements(NOW);
         expect(await rows()).toEqual([]);
         await riders(1, { email: 'p0@example.com', phoneNumber: '0711000000' });
+        await riders(1, { email: 'unpaid@example.com', phoneNumber: '0722000009', status: 'UNPAID' });
         await runAnnouncements(NOW);
-        await oneEach(4); // not the rider who has a place
+        await oneEach(6); // not the rider who has a place
         const [email] = await rows();
+        expect((await rows()).map(r => r.recipient)).toEqual(['p1@example.com', 'p2@example.com', 'unpaid@example.com', '254711000001', '254711000002', '254722000009']);
         expect(email).toMatchObject({ recipient: 'p1@example.com', dedupeKey: keyOf('few', 'email', 'p1@example.com'), meta: { expiresAt: closesAt.toISOString() } });
         expect((email.payload as { subject: string }).subject).toBe('Only 400 places left for RWTW 2027');
         expect((await saved()).fewPlacesSentAt).toEqual(NOW);
 
         await runAnnouncements(before(7 * DAY, closesAt));
-        await oneEach(4);
+        await oneEach(6);
         // Not even if the mark were lost: both use the same key.
         await change({ fewPlacesSentAt: null, riderCap: null });
         await runAnnouncements(before(7 * DAY, closesAt));
-        await oneEach(4);
+        await oneEach(6);
     });
 
     it('one week left goes to those without a place', async () => {
@@ -343,30 +361,36 @@ describe.skipIf(!process.env.DATABASE_URL)('the announcements', () => {
         const { id } = await enqueue({ channel: 'SMS', recipient: '254711000001', template: 'sms:x', payload: { message: 'Hi' } });
         await runMinuteJobs();
         expect(error).toHaveBeenCalledWith('[Jobs] announcements failed:', expect.any(Error));
-        expect((await prisma.notification.findUniqueOrThrow({ where: { id } })).status).toBe('SUPPRESSED');
+        expect((await prisma.notification.findUniqueOrThrow({ where: { id } })).status).toBe('SENT');
+    });
+
+    it('with messaging off nothing starts and nothing is lost: it goes when messaging is on again', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        await create();
+        await people(1);
+        for (const [name, value, back] of [['MESSAGING_DISABLED', 'true', 'false'], ['SMTP_HOST', 'smtp.example.com', 'localhost'], ['SMS_DRIVER', 'textsms', 'mailpit']]) {
+            vi.stubEnv(name, value);
+            await runAnnouncements(NOW);
+            await runAnnouncements(NOW);
+            await expect(sendAnnouncement('thanks', await saved(), NOW)).rejects.toMatchObject({ status: 409, code: 'MESSAGING_OFF', message: 'Messages are switched off on this server, so nothing was sent.' });
+            vi.stubEnv(name, back);
+        }
+        expect(await rows()).toEqual([]);
+        expect(await prisma.shortLink.count()).toBe(0);
+        expect(await saved()).toMatchObject({ openingSentAt: null, thanksSentAt: null });
+        expect(warn).toHaveBeenCalledTimes(1); // not once a minute
+        await runAnnouncements(after(MINUTE));
+        await oneEach(2);
+        expect((await saved()).openingSentAt).toEqual(after(MINUTE));
     });
 
     describe('sending them', () => {
-        const delivered: { recipient: string; payload: unknown }[] = [];
-        let broken = false;
         beforeEach(async () => {
-            delivered.length = 0;
-            broken = false;
-            for (const channel of ['SMS', 'EMAIL'] as const) {
-                registerDeliverer(channel, async ({ recipient, payload }) => {
-                    if (broken) throw new Error('provider down');
-                    delivered.push({ recipient, payload });
-                });
-            }
             vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-            vi.stubEnv('MESSAGING_DISABLED', 'false');
-            vi.stubEnv('SMTP_HOST', 'localhost');
-            vi.stubEnv('SMS_DRIVER', 'mailpit');
             await create();
             await people(1);
             await runAnnouncements(NOW);
         });
-        afterAll(() => { vi.unstubAllEnvs(); });
         const work = (now: Date) => processOutbox({ now: () => now });
         const UNSUBSCRIBE = /\/(u|api\/v1\/unsubscribe)\/(?!hidden)[\w-]{10,}/;
 
@@ -419,6 +443,123 @@ describe.skipIf(!process.env.DATABASE_URL)('the announcements', () => {
             await work(after(3 * DAY));
             expect(delivered).toEqual([]);
             expect((await rows()).every(r => r.status === 'FAILED' && r.lastError === 'Too late to send')).toBe(true);
+        });
+    });
+
+    describe('stopping them', () => {
+        const work = (now: Date, limit?: number) => processOutbox({ now: () => now, limit });
+        const statuses = async () => (await rows()).map(r => r.status);
+        const soon = after(5 * MINUTE);
+        const gotOneEach = (n: number) => {
+            expect(delivered).toHaveLength(n);
+            expect(new Set(delivered.map(d => d.recipient)).size).toBe(n);
+        };
+        /** Ten opening messages wait, four have gone. */
+        const halfWay = async () => {
+            await create();
+            await people(5);
+            await runAnnouncements(NOW);
+            await work(NOW, 4);
+            gotOneEach(4);
+        };
+
+        it.each([
+            ['switched off', { announcementsOn: false }, { announcementsOn: true }],
+            ['closed', { registrationClosesAt: NOW }, { registrationClosesAt: null }],
+        ])('%s half way: the rest waits, untouched, and continues afterwards', async (_name, stop, goOn) => {
+            await halfWay();
+            await change(stop);
+            expect(await work(after(MINUTE))).toMatchObject({ claimed: 0, failed: 0 });
+            gotOneEach(4);
+            expect((await rows()).filter(r => r.status === 'PENDING' && r.attempts === 0)).toHaveLength(6);
+            await change(goOn);
+            await runAnnouncements(soon);
+            await work(soon);
+            gotOneEach(10);
+            expect(new Set(await statuses())).toEqual(new Set(['SENT']));
+        });
+
+        it('REGISTRATION_OPEN does not count: only the dates of the event', async () => {
+            vi.stubEnv('REGISTRATION_OPEN', 'true');
+            await halfWay();
+            await change({ registrationOpensAt: null });
+            await work(after(MINUTE));
+            gotOneEach(4);
+        });
+
+        it('other messages do not wait for the ones that are held', async () => {
+            await halfWay();
+            await change({ announcementsOn: false });
+            for (const template of ['sms:payment-confirmed', 'sms:bulk']) await enqueue({ channel: 'SMS', recipient: template, template, payload: { message: 'Hi' } });
+            await work(after(MINUTE), 2);
+            expect(delivered.slice(4).map(d => d.recipient).sort()).toEqual(['sms:bulk', 'sms:payment-confirmed']);
+        });
+
+        it('a full ride holds few places left, not the opening message, until a place comes free', async () => {
+            await create({ ...later, riderCap: 5 });
+            await people(1);
+            await riders(4);
+            await runAnnouncements(NOW);
+            await riders(1, { id: 'last-place' });
+            await enqueue({ channel: 'SMS', recipient: '254711000077', template: 'sms:announcement', payload: { message: 'Hi' }, dedupeKey: keyOf('opening', 'sms', '254711000077') });
+            await work(after(MINUTE));
+            expect(delivered.map(d => d.recipient)).toEqual(['254711000077']);
+            await prisma.registration.update({ where: { id: 'last-place' }, data: { status: 'CANCELLED' } });
+            await work(soon);
+            gotOneEach(3);
+        });
+
+        it('thanks goes out with the switch off and registration closed', async () => {
+            await create({ announcementsOn: false, registrationClosesAt: before(DAY) });
+            await riders(1, { email: 'r1@example.com', phoneNumber: '0722000001' });
+            await sendAnnouncement('thanks', await saved(), NOW);
+            expect(await work(NOW)).toMatchObject({ sent: 2 });
+        });
+
+        it('held ones do not wait for ever: past their time they fail, also at night', async () => {
+            await halfWay();
+            await change({ announcementsOn: false });
+            expect(await work(at('2027-01-14T23:00:00+03:00'))).toMatchObject({ claimed: 0, failed: 6 });
+            expect((await rows()).filter(r => r.status === 'FAILED' && r.lastError === 'Too late to send')).toHaveLength(6);
+            await change({ announcementsOn: true });
+            await work(at('2027-01-15T10:00:00+03:00'));
+            gotOneEach(4);
+        });
+
+        it('few places left ends when registration closes', async () => {
+            const closesAt = after(DAY);
+            await create({ ...later, registrationClosesAt: closesAt });
+            await people(1);
+            await runAnnouncements(NOW);
+            expect(await work(closesAt)).toMatchObject({ claimed: 0, failed: 2 });
+            expect(await statuses()).toEqual(['FAILED', 'FAILED']);
+            expect(delivered).toEqual([]);
+        });
+
+        it('when the event cannot be read, they wait and the others go', async () => {
+            const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            await halfWay();
+            const read = vi.spyOn(hold, 'slotsToSend').mockRejectedValue(new Error('database gone'));
+            await enqueue({ channel: 'SMS', recipient: '254711000099', template: 'sms:payment-confirmed', payload: { message: 'Paid' } });
+            await work(after(MINUTE));
+            expect(delivered.slice(4).map(d => d.recipient)).toEqual(['254711000099']);
+            expect(error).toHaveBeenCalledTimes(1);
+            read.mockRestore();
+            await work(soon);
+            gotOneEach(11);
+        });
+
+        it('the event is read once a run, and only when an announcement waits', async () => {
+            const read = vi.spyOn(hold, 'slotsToSend');
+            await enqueue({ channel: 'SMS', recipient: '254711000099', template: 'sms:bulk', payload: { message: 'Hi' } });
+            await work(NOW);
+            expect(read).not.toHaveBeenCalled();
+            await create();
+            await people(5);
+            await runAnnouncements(NOW);
+            await work(NOW);
+            expect(read).toHaveBeenCalledTimes(1);
+            gotOneEach(11);
         });
     });
 });

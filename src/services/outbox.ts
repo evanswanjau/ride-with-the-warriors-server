@@ -22,6 +22,8 @@
  *   from admins and forgotten once the message is sent.
  * - Announcements (services/announcements.ts) wait for the day when it is night in Kenya, also
  *   when they are tried again, and are not sent to someone who asked to stop in the meantime.
+ *   They also wait while announcements are switched off or registration is closed
+ *   (services/announcementHold.ts). Waiting uses up no attempt.
  * - expiresAt: a message that makes no sense later ("the ride is tomorrow") is not sent after it.
  * - MESSAGING_DISABLED=true: rows are still written, but end as SUPPRESSED and nothing
  *   leaves the server.
@@ -31,6 +33,7 @@ import { AsyncLocalStorage } from 'async_hooks';
 import type { Notification, Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
 import { messagingDisabled, logSuppressed } from '../utils/messaging.js';
+import { newsHours, slotPrefix, slotsToSend } from './announcementHold.js';
 import { optedOut } from './optOut.js';
 
 export type Channel = 'EMAIL' | 'SMS';
@@ -52,12 +55,8 @@ export const SEND_TOGETHER = 10;
 const RUN_LIMIT = 300;
 const ANNOUNCEMENTS = ['sms:announcement', 'email:announcement'];
 /** Messages to everyone: sent after the ones to one person. */
-const BULK_TEMPLATES = ['sms:bulk', 'email:bulk', ...ANNOUNCEMENTS];
-/** When announcements may go out: from 08:00 up to 19:00 in Kenya (UTC+3, all year). */
-export function newsHours(now: Date): boolean {
-    const hour = (now.getUTCHours() + 3) % 24;
-    return hour >= 8 && hour < 19;
-}
+const BULK_TEMPLATES = ['sms:bulk', 'email:bulk'];
+const TOO_LATE = 'Too late to send';
 /** A SENDING row older than this was left by a worker that died; it is put back in the queue. */
 export const STUCK_AFTER_MS = 10 * 60_000;
 /** SENT and SUPPRESSED rows are deleted after this long (daily cleanup). */
@@ -220,6 +219,28 @@ export function setOutboxHooks(h: Hooks) {
     Object.assign(hooks, h);
 }
 
+/** The messages to everyone that may go out in this run: the announcements that are held stay out. */
+async function bulkToSend(now: Date): Promise<Prisma.NotificationWhereInput> {
+    const bulk = { template: { in: BULK_TEMPLATES } };
+    const announcements = { template: { in: ANNOUNCEMENTS } };
+    if (!newsHours(now)) return bulk;
+    if (!await prisma.notification.findFirst({ where: { status: 'PENDING', nextAttemptAt: { lte: now }, ...announcements }, select: { id: true } })) return bulk;
+    const slots = await slotsToSend(now).catch(err => {
+        console.error('[Outbox] could not read the event; announcements wait:', errorText(err));
+        return [];
+    });
+    return { OR: [bulk, ...slots.map(slot => ({ ...announcements, dedupeKey: { startsWith: slotPrefix(slot) } }))] };
+}
+
+/** Announcements whose time has passed end here, so that held ones do not wait for ever. Returns how many. */
+async function endLateAnnouncements(now: Date): Promise<number> {
+    const { count } = await prisma.notification.updateMany({
+        where: { status: 'PENDING', template: { in: ANNOUNCEMENTS }, meta: { path: ['expiresAt'], lte: now.toISOString() } },
+        data: { status: 'FAILED', lastError: TOO_LATE },
+    });
+    return count;
+}
+
 /**
  * Sends due rows. Stops after `limit` rows or `budgetMs`, whichever comes first, so a
  * serverless invocation finishes in time; the rest wait for the next run.
@@ -243,16 +264,15 @@ export async function processOutbox(opts: { limit?: number; budgetMs?: number; n
         data: { status: 'FAILED', lastError: 'Worker stopped while sending' },
     });
     result.reclaimed = stuck.count;
-    result.failed += stuckGiveUp.count;
+    result.failed += stuckGiveUp.count + await endLateAnnouncements(now());
 
-    const dueRows = (template: Prisma.StringFilter, take: number) => prisma.notification.findMany({
-        where: { status: 'PENDING', nextAttemptAt: { lte: now() }, template },
+    const dueRows = (which: Prisma.NotificationWhereInput, take: number) => prisma.notification.findMany({
+        where: { status: 'PENDING', nextAttemptAt: { lte: now() }, ...which },
         orderBy: { nextAttemptAt: 'asc' },
         take,
     });
-    const due = await dueRows({ notIn: BULK_TEMPLATES }, limit);
-    const bulk = newsHours(now()) ? BULK_TEMPLATES : BULK_TEMPLATES.filter(t => !ANNOUNCEMENTS.includes(t));
-    if (due.length < limit) due.push(...await dueRows({ in: bulk }, limit - due.length));
+    const due = await dueRows({ template: { notIn: [...BULK_TEMPLATES, ...ANNOUNCEMENTS] } }, limit);
+    if (due.length < limit) due.push(...await dueRows(await bulkToSend(now()), limit - due.length));
 
     const sendOne = async (row: Notification) => {
         const claim = await prisma.notification.updateMany({
@@ -315,7 +335,7 @@ function isTooLate(meta: unknown, now: Date): boolean {
 async function sendClaimed(row: Notification, now: () => Date, timeoutMs?: number): Promise<RowOutcome> {
     const attempts = row.attempts + 1;
     if (isTooLate(row.meta, now())) {
-        await prisma.notification.update({ where: { id: row.id }, data: { status: 'FAILED', lastError: 'Too late to send' } });
+        await prisma.notification.update({ where: { id: row.id }, data: { status: 'FAILED', lastError: TOO_LATE } });
         return 'failed';
     }
     if (messagingDisabled(row.channel === 'EMAIL' ? 'email' : 'sms')) {

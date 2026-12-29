@@ -7,21 +7,36 @@
  * contact, and the outbox takes each key once. When all of them are queued, the event is marked
  * (openingSentAt and so on), and a marked announcement is never queued again. A run that stops half
  * way sets no mark, so the next one queues the rest.
+ *
+ * What is queued can still be stopped: see services/announcementHold.ts. While messages are switched
+ * off on this server nothing is queued at all, because the outbox would throw it away.
  */
 import { createHash } from 'crypto';
 import { prisma } from '../storage/prisma.js';
 import { createShortLink } from '../utils/shortLinkService.js';
+import { messagingDisabled } from '../utils/messaging.js';
 import { websiteUrl } from '../utils/siteUrl.js';
+import { ANNOUNCEMENT_YEAR, newsHours, slotPrefix } from './announcementHold.js';
 import { confirmedRiders, everyone, type Contact } from './announcementPeople.js';
 import { announcementEmail, announcementSms, type AnnouncementFacts, type AnnouncementKind } from './announcementTexts.js';
 import { EMAIL_FROM, mailEvent } from './emailLayout.js';
 import { currentEvent, registrationOpen, type EventRow } from './events.js';
 import { optOutLinks, type OptOutLink } from './optOut.js';
-import { enqueueMany, newsHours, queuedKeys, serializeMail, type KeyedInput } from './outbox.js';
+import { enqueueMany, queuedKeys, serializeMail, type KeyedInput } from './outbox.js';
 import { paidRiders, ridersLeft } from './riderCap.js';
 
-/** The approved text is about this year: nothing goes out for any other. */
-export const ANNOUNCEMENT_YEAR = 2027;
+export { ANNOUNCEMENT_YEAR };
+
+/** Answered as 409 MESSAGING_OFF. */
+export class MessagingOffError extends Error {
+    status = 409;
+    code = 'MESSAGING_OFF';
+    constructor() {
+        super('Messages are switched off on this server, so nothing was sent.');
+    }
+}
+
+const messagesOff = () => messagingDisabled('email') || messagingDisabled('sms');
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -57,12 +72,19 @@ export function dueAnnouncement(event: EventRow, paid: number, now: Date): 'open
     return closesAt && closesAt.getTime() - now.getTime() <= 7 * DAY ? 'lastWeek' : null;
 }
 
+/** Said once, not every minute. */
+let saidMessagesOff = false;
+
 /** Every minute (services/jobs.ts): queues the announcement that is due, at most one a run. */
 export async function runAnnouncements(now: Date = new Date()): Promise<void> {
     const event = await currentEvent(now);
     if (!event.announcementsOn) return;
     const kind = dueAnnouncement(event, await paidRiders(prisma, event.year), now);
     if (!kind) return;
+    const off = messagesOff();
+    if (off && !saidMessagesOff) console.warn(`[Announcements] ${kind} is due, but messages are switched off on this server: it waits`);
+    saidMessagesOff = off;
+    if (off) return;
     const { emails, sms } = await sendAnnouncement(kind, event, now);
     console.log(`[Announcements] ${kind}: ${emails} emails, ${sms} SMS`);
 }
@@ -70,15 +92,16 @@ export async function runAnnouncements(now: Date = new Date()): Promise<void> {
 /**
  * Queues an announcement for everyone who should get it, then marks the event. Does not look at
  * the switch or the time: dueAnnouncement does that, and an admin decides about "thanks".
- * One that is marked already is not queued again.
+ * One that is marked already is not queued again. Throws MessagingOffError while messages are off.
  *
  * Returns how many people it went to in all: queued now, and before by a run that stopped.
  * (0 for one that went out so long ago that the outbox has forgotten it.)
  */
 export async function sendAnnouncement(kind: AnnouncementKind, { year }: Pick<EventRow, 'year'>, now: Date = new Date()): Promise<{ emails: number; sms: number }> {
     if (year !== ANNOUNCEMENT_YEAR) throw new Error(`The announcements are written for ${ANNOUNCEMENT_YEAR}, not ${year}`);
+    if (messagesOff()) throw new MessagingOffError();
     const { slot, mark } = SLOTS[kind];
-    const prefix = `announce:${year}:${slot}`;
+    const prefix = slotPrefix(slot);
     // Read again: another run may have finished it since.
     const event = await prisma.event.findUniqueOrThrow({ where: { year } });
     if (!event[mark]) {
@@ -86,7 +109,7 @@ export async function sendAnnouncement(kind: AnnouncementKind, { year }: Pick<Ev
         // Last: only when every message is safely queued. The first of two runs sets it.
         await prisma.event.updateMany({ where: { year, [mark]: null }, data: { [mark]: now } });
     }
-    const queued = (channel: string) => prisma.notification.count({ where: { dedupeKey: { startsWith: `${prefix}:${channel}:` } } });
+    const queued = (channel: string) => prisma.notification.count({ where: { dedupeKey: { startsWith: `${prefix}${channel}:` } } });
     return { emails: await queued('email'), sms: await queued('sms') };
 }
 
@@ -122,7 +145,7 @@ async function queueForEveryone(kind: AnnouncementKind, event: EventRow, prefix:
     }
 }
 
-const keyOf = (prefix: string, { channel, to }: Contact) => `${prefix}:${channel.toLowerCase()}:${createHash('sha256').update(to).digest('hex').slice(0, 32)}`;
+const keyOf = (prefix: string, { channel, to }: Contact) => `${prefix}${channel.toLowerCase()}:${createHash('sha256').update(to).digest('hex').slice(0, 32)}`;
 
 /** One person's message, as the outbox sends it. */
 function message(kind: AnnouncementKind, { channel, to, firstName }: Contact, facts: AnnouncementFacts, stop: OptOutLink, smsLink: string): Pick<KeyedInput, 'channel' | 'template' | 'payload'> {
