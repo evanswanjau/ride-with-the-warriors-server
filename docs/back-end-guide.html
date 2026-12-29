@@ -138,6 +138,7 @@ code,pre{font-family:ui-monospace,Consolas,monospace;font-size:.88em}
 <div><dt>Thank you</dt><dd>To confirmed riders, when an admin presses send after the ride day. It does not need the switch.</dd></div>
 <div><dt>To stop one half way</dt><dd>Turn the announcements switch off. The rest is held. If you turn it on again in time, the rest goes on at once, without the 15 minute wait. This does not hold "thank you".</dd></div>
 <div><dt>Held for more than 3 days</dt><dd>People whose opening message was held for more than 3 days are not tried again. Write to them from Messages.</dd></div>
+<div><dt>If one is due but cannot go</dt><dd>One email a day goes to the <code>ALERT_EMAIL</code> address, with the reason and what to do. If all messages are switched off on the server, no email can go out: only the server log says it.</dd></div>
 <div><dt>Restarting the server</dt><dd>Do not restart it while an announcement is going out. A few people could get it twice.</dd></div>
 <div><dt>Going back to an older server version</dt><dd>First make sure no announcement messages are waiting. Old code ignores the hold and would send them.</dd></div>
 <div><dt>Do not use MESSAGING_DISABLED to stop one</dt><dd>It throws waiting messages away, payment confirmations too. They are not sent later.</dd></div>

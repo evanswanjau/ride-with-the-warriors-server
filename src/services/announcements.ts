@@ -17,7 +17,7 @@
 import { createHash } from 'crypto';
 import { prisma } from '../storage/prisma.js';
 import { createShortLink } from '../utils/shortLinkService.js';
-import { messagingDisabled } from '../utils/messaging.js';
+import { messagingDisabled, messagingLock } from '../utils/messaging.js';
 import { websiteUrl } from '../utils/siteUrl.js';
 import { ANNOUNCEMENT_YEAR, newsHours, slotPrefix } from './announcementHold.js';
 import { confirmedRiders, everyone, type Contact } from './announcementPeople.js';
@@ -27,6 +27,7 @@ import { currentEvent, registrationOpen, type EventRow } from './events.js';
 import { optOutLinks, type OptOutLink } from './optOut.js';
 import { enqueueMany, queuedKeys, serializeMail, type KeyedInput } from './outbox.js';
 import { paidRiders, ridersLeft } from './riderCap.js';
+import { alertAnnouncementStuck } from './smsAlerts.js';
 
 export { ANNOUNCEMENT_YEAR };
 
@@ -81,17 +82,26 @@ export function dueAnnouncement(event: EventRow, paid: number, now: Date): 'open
 /** Said once, not every minute. */
 let saidMessagesOff = false;
 
-/** Every minute (services/jobs.ts): queues the announcement that is due, at most one a run. */
+/**
+ * Every minute (services/jobs.ts): queues the announcement that is due, at most one a run. One that
+ * is due but cannot go is told to the organisers by email, once a day (services/smsAlerts.ts).
+ */
 export async function runAnnouncements(now: Date = new Date()): Promise<void> {
     const event = await currentEvent(now);
     if (!event.announcementsOn) return;
     const kind = dueAnnouncement(event, await paidRiders(prisma, event.year), now);
     if (!kind) return;
     const off = messagesOff();
-    if (off && !saidMessagesOff) console.warn(`[Announcements] ${kind} is due, but messages are switched off on this server: it waits`);
+    if (off && !saidMessagesOff) {
+        const noAlert = messagingDisabled('email') ? ' (email is off too, so no alert email can go out either)' : '';
+        console.warn(`[Announcements] ${kind} is due, but messages are switched off on this server: it waits${noAlert}`);
+    }
     saidMessagesOff = off;
-    if (off) return;
-    const { emails, sms } = await sendAnnouncement(kind, event, now);
+    if (off) return alertAnnouncementStuck(kind, 'off', messagingLock('sms') ?? 'MESSAGING_DISABLED', now);
+    const { emails, sms } = await sendAnnouncement(kind, event, now).catch(async (err: unknown) => {
+        await alertAnnouncementStuck(kind, 'failed', err instanceof Error ? err.message : String(err), now);
+        throw err;
+    });
     console.log(`[Announcements] ${kind}: ${emails} emails, ${sms} SMS`);
 }
 

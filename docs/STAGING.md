@@ -63,7 +63,9 @@ here touches it.
 
 - `ALERT_EMAIL` (comma separated; `SUPPORT_EMAIL` when empty) gets an email when TextSMS refuses a
   message (at most one per 6 hours) and once a day while the credit is under `SMS_LOW_CREDIT`
-  (default 500; checked by `/api/cron/daily`). On the test website the address must also be in
+  (default 500; checked by `/api/cron/daily`). It also gets one a day when an automatic announcement
+  is due but cannot go. While email is switched off on the server (`MESSAGING_DISABLED=true`) no
+  alert can go out: then only the server log says it. On the test website the address must also be in
   `MESSAGING_ALLOWLIST`.
 - Limits belong to the person (account, phone or email); the limit per internet address is high,
   because many riders share one. See `src/middleware/rateLimit.ts` and `src/services/otpService.ts`.
