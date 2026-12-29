@@ -237,12 +237,21 @@ describe.skipIf(!process.env.DATABASE_URL)('admin: announcements', () => {
         const { headers: events } = await adminWith('admin', ['events']);
         const line = async () => ((await request.get(`/api/v1/admin/events/${YEAR}/readiness`).set(events)).body.checks as { key: string }[]).find(c => c.key === 'announcements');
         const goes = { key: 'announcements', ok: true, message: 'The opening-day message goes out by itself.' };
-        await create({ announcementsOn: true, registrationOpensAt: ahead(-3 * DAY + 60_000) });
+        await create({ date: ahead(30 * DAY), announcementsOn: true, registrationOpensAt: ahead(-3 * DAY + 60_000) });
         expect(await line()).toEqual(goes);
         await change({ registrationOpensAt: ahead(-3 * DAY - 1000) });
-        expect(await line()).toEqual({ key: 'announcements', ok: false, message: 'Registration opened more than 3 days ago, so the opening-day message will not go out.' });
-        await change({ openingSentAt: ahead(-2 * DAY) });
+        const late = { key: 'announcements', ok: false, message: 'Registration opened more than 3 days ago, so the opening-day message will not go out.' };
+        expect(await line()).toEqual(late);
+        // Turning it on would not help any more.
+        await change({ announcementsOn: false });
+        expect(await line()).toEqual(late);
+        await change({ announcementsOn: true, date: ahead(-2 * DAY) });
+        expect(await line()).toEqual({ ...late, message: 'The ride is over, so the opening-day message will not go out.' });
+        // Closed: opening it again starts the 3 days again.
+        await change({ date: ahead(30 * DAY), registrationClosesAt: ahead(-1000) });
         expect(await line()).toEqual(goes);
+        await change({ openingSentAt: ahead(-2 * DAY) });
+        expect(await line()).toEqual({ key: 'announcements', ok: true, message: 'The opening-day message has started going out.' });
     });
 
     it('ready to open says whether the opening message goes by itself, for 2027 only', async () => {
@@ -251,14 +260,14 @@ describe.skipIf(!process.env.DATABASE_URL)('admin: announcements', () => {
             const { body } = await request.get(`/api/v1/admin/events/${year}/readiness`).set(events);
             return { ready: body.ready as boolean, line: (body.checks as { key: string }[]).find(c => c.key === 'announcements') };
         };
-        await create();
+        await create({ date: ahead(30 * DAY), registrationOpensAt: ahead(DAY) });
         const off = { key: 'announcements', ok: false, message: 'The opening-day message is switched off. Turn on announcements to send it.' };
         const on = { key: 'announcements', ok: true, message: 'The opening-day message goes out by itself.' };
         expect(await check()).toEqual({ ready: false, line: off });
         await change({ announcementsOn: true });
         expect((await check()).line).toEqual(on);
         await change({ announcementsOn: false, openingSentAt: new Date() });
-        expect((await check()).line).toEqual(on);
+        expect((await check()).line).toEqual({ ...on, message: 'The opening-day message has started going out.' });
         expect((await check(2026)).line).toBeUndefined();
     });
 });

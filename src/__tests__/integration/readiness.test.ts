@@ -6,6 +6,8 @@ import { request } from '../fixtures/entryFlows.js';
 import { adminWith, removeTestAdmins } from './adminHelpers.js';
 
 const YEAR = 2027;
+/** Still ahead whenever the tests run. */
+const RIDE_DAY = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 type Check = { key: string; ok: boolean; message: string };
 
 describe.skipIf(!process.env.DATABASE_URL)('ready to open', () => {
@@ -46,7 +48,7 @@ describe.skipIf(!process.env.DATABASE_URL)('ready to open', () => {
             expect(res.status).toBe(400);
             expect(res.body.error.code).toBe('NO_DATE');
         }
-        await request.patch(`/api/v1/admin/events/${YEAR}`).set(headers).send({ date: '2027-07-04' });
+        await request.patch(`/api/v1/admin/events/${YEAR}`).set(headers).send({ date: RIDE_DAY });
         expect((await open()).status).toBe(200);
         // Nor can the date be taken away while people register.
         const res = await request.patch(`/api/v1/admin/events/${YEAR}`).set(headers).send({ date: null });
@@ -56,13 +58,13 @@ describe.skipIf(!process.env.DATABASE_URL)('ready to open', () => {
     it('lists what is missing, in the order to fix it', async () => {
         await create({ riderCap: null });
         expect(await readiness()).toEqual({ ready: false, failing: ['date', 'place', 'riderCap', 'announcements'] });
-        await request.patch(`/api/v1/admin/events/${YEAR}`).set(headers).send({ date: '2027-07-04', location: 'Ulinzi', riderCap: 2000, announcementsOn: true });
+        await request.patch(`/api/v1/admin/events/${YEAR}`).set(headers).send({ date: RIDE_DAY, location: 'Ulinzi', riderCap: 2000, announcementsOn: true });
         expect(await readiness()).toEqual({ ready: true, failing: [] });
         expect((await request.get('/api/v1/admin/events/2031/readiness').set(headers)).status).toBe(404);
     });
 
     it('finds a circuit without a price and bib numbers used by two categories', async () => {
-        await create({ date: '2027-07-04', location: 'Ulinzi' });
+        await create({ date: RIDE_DAY, location: 'Ulinzi' });
         await prisma.pricingCategory.deleteMany({ where: { eventYear: YEAR, circuitId: 'recon', type: 'team' } });
         await prisma.pricingCategory.updateMany({ where: { eventYear: YEAR, categoryName: 'Cubs' }, data: { regRange: 'C250–C320' } });
         expect((await readiness()).failing).toEqual(['prices', 'bibRanges', 'announcements']);
