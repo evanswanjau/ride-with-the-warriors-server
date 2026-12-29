@@ -163,7 +163,7 @@ describe.skipIf(!process.env.DATABASE_URL)('who gets the announcements', () => {
         expect(to(await everyone({ withoutConfirmed: YEAR }))).toEqual(['254711000008', 'payer@example.com']);
     });
 
-    it("confirmedRiders uses the rider's own contact, or the account's when they have none", async () => {
+    it("confirmedRiders uses the rider's own contact, or the account's, with the account holder's name, when they have none", async () => {
         const entry = await entryOf((await account()).id);
         await rider({ firstName: 'Own', email: 'own@example.com', registrationGroupId: entry.id }, YEAR);
         await rider({ firstName: 'Kid', email: '', registrationGroupId: entry.id }, YEAR);
@@ -172,10 +172,16 @@ describe.skipIf(!process.env.DATABASE_URL)('who gets the announcements', () => {
         await rider({ email: 'lastyear@example.com' });
         const got = await confirmedRiders(YEAR);
         expect(got.sort((a, b) => (a.to < b.to ? -1 : 1))).toEqual([
-            { channel: 'SMS', to: '254711000009', firstName: 'Kid' },
+            { channel: 'SMS', to: '254711000009', firstName: 'Olive' },
             { channel: 'EMAIL', to: 'own@example.com', firstName: 'Own' },
-            { channel: 'EMAIL', to: 'owner@example.com', firstName: 'Kid' },
+            { channel: 'EMAIL', to: 'owner@example.com', firstName: 'Olive' },
         ]);
+    });
+
+    it('an account without a name is greeted as a friend, not with the name of the rider it entered', async () => {
+        const acc = await account({ firstName: '', lastName: '' });
+        await rider({ firstName: 'Kid', accountId: acc.id }, YEAR);
+        expect((await confirmedRiders(YEAR)).map(c => c.firstName)).toEqual(['Friend', 'Friend']);
     });
 
     describe('in Messages', () => {
@@ -241,6 +247,28 @@ describe.skipIf(!process.env.DATABASE_URL)('who gets the announcements', () => {
             expect((await planMessage(ask('donor'))).check).toBe(plan.check);
             await sendPlan(plan, 'send-0000000000000001');
             expect((await rows()).length).toBe(2);
+        });
+
+        it.each(['raffle', 'donor', 'notify', 'opening'] as const)('%s news does not use an address that would slip past its opt-out', async (group) => {
+            const email = 'jane@example.com,';
+            await ticket({ email });
+            await donation({ email });
+            await prisma.notifyInterest.create({ data: { email, eventYear: 2026 } });
+            await stop('jane@example.com', 'EMAIL');
+            const plan = await planMessage(ask(group));
+            expect(plan.emails).toEqual([]);
+            // "opening" never lists such an address at all.
+            expect(plan.numbers).toMatchObject({ recipientsCount: 0, unreachableCount: group === 'opening' ? 0 : 1 });
+        });
+
+        it('rider, typed and file messages still take an address as it is', async () => {
+            const email = 'jane@example.com,';
+            await rider({ email });
+            for (const plan of [
+                await planMessage(ask('cyclist')),
+                await planMessage(ask('custom', { customEmails: '<jane@example.com>' })),
+                await planMessage(ask('csv', { csvRecipients: [{ email }] })),
+            ]) expect(plan.emails).toHaveLength(1);
         });
 
         it('rider, typed and file messages have no link', async () => {

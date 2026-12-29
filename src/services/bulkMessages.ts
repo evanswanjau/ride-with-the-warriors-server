@@ -15,7 +15,7 @@ import type { Prisma } from '../generated/client/index.js';
 import { prisma } from '../storage/prisma.js';
 import { normalizeEmail, smsNumber } from '../utils/identity.js';
 import { listOf, type ListQuery } from './adminFilters.js';
-import { everyoneBeforeOptOuts } from './announcementPeople.js';
+import { everyoneBeforeOptOuts, usableEmail } from './announcementPeople.js';
 import { sendBulkCustomEmail } from './emailService.js';
 import { currentEvent, yearParam } from './events.js';
 import { optedOut, optOutLinks } from './optOut.js';
@@ -151,10 +151,12 @@ interface Receiver { person: Person; phone: string | null; email: string | null;
 /** Who gets which message, by which channel. Nothing is sent. */
 export async function planMessage(r: BulkRequest) {
     const news = NEWS_GROUPS.includes(r.targetEntity);
+    // News must match opt-outs: "jane@x.com," would reach Jane, who asked to stop, so it is not used.
+    const emailOf = news ? usableEmail : normalizeEmail;
     const people = (await chosenPeople(r)).map(p => ({
         ...p,
         phone: r.mode === 'email' ? null : smsNumber(p.phone),
-        email: r.mode === 'sms' ? null : normalizeEmail(p.email),
+        email: r.mode === 'sms' ? null : emailOf(p.email),
     }));
     const stopped = news ? await optedOut(people.flatMap(p => [p.phone, p.email].filter(c => c !== null))) : new Set<string>();
     let silent = 0;

@@ -23,7 +23,7 @@ export function greetingName(raw: string | null | undefined): string | null {
 }
 
 /** An email as we send to it. "jane@x.com," or "<jane@x.com>" would reach Jane a second time, so it is not used. */
-function usableEmail(raw: string | null | undefined): string | null {
+export function usableEmail(raw: string | null | undefined): string | null {
     const email = normalizeEmail(raw);
     return email && !/[,;:<>()[\]"\\]/.test(email) ? email : null;
 }
@@ -75,17 +75,18 @@ async function everyoneWeKnow(): Promise<Known[]> {
 
 /** The riders with a place that year. `login` is the rider's own account, when it is not the one that entered them. */
 async function ridersWithAPlace(year: number): Promise<(Known & { login: Known | null })[]> {
-    const contact = { select: { email: true, phone: true } } as const;
+    const contact = { select: { firstName: true, email: true, phone: true } } as const;
     const riders = await prisma.registration.findMany({
         where: { eventYear: year, status: { in: [...PAID_RIDER_STATUSES] } },
         orderBy: NEWEST_FIRST,
         select: { firstName: true, email: true, phoneNumber: true, account: contact, participantAccount: contact, registrationGroup: { select: { account: contact } } },
     });
     return riders.map(r => {
-        // A rider with no phone or email of their own that works: whoever entered them.
+        // A rider with no phone or email of their own that works: whoever entered them, by their own name.
         const own = usableEmail(r.email) || smsNumber(r.phoneNumber);
-        const from = own ? { email: r.email, phone: r.phoneNumber } : r.registrationGroup?.account ?? r.account;
-        return { name: r.firstName, email: from?.email, phone: from?.phone, login: r.participantAccount };
+        const holder = r.registrationGroup?.account ?? r.account;
+        const from = own ? { name: r.firstName, email: r.email, phone: r.phoneNumber } : { name: holder?.firstName, email: holder?.email, phone: holder?.phone };
+        return { ...from, login: r.participantAccount };
     });
 }
 
