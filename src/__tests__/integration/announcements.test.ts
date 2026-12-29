@@ -4,7 +4,7 @@
  * the tests look at the outbox rows, or replace the delivery.
  */
 import { createHash, randomUUID } from 'crypto';
-import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi, type MockInstance } from 'vitest';
 import { prisma } from '../../storage/prisma.js';
 import * as announcements from '../../services/announcements.js';
 import { ANNOUNCEMENT_YEAR, dueAnnouncement, runAnnouncements, sendAnnouncement } from '../../services/announcements.js';
@@ -437,10 +437,118 @@ describe.skipIf(!process.env.DATABASE_URL)('the announcements', () => {
         expect(await rows()).toEqual([]);
         expect(await prisma.shortLink.count()).toBe(0);
         expect(await saved()).toMatchObject({ openingSentAt: null, thanksSentAt: null });
-        expect(warn).toHaveBeenCalledTimes(1); // not once a minute
+        expect(warn.mock.calls.filter(([line]) => String(line).startsWith('[Announcements]'))).toHaveLength(1); // not once a minute
         await runAnnouncements(after(MINUTE));
         await oneEach(2);
         expect((await saved()).openingSentAt).toEqual(after(MINUTE));
+    });
+
+    describe('the alert email when one is due but cannot go', () => {
+        const ALERT = 'organiser@example.com';
+        const alerts = () => delivered.filter(d => d.recipient === ALERT).map(d => d.payload as { subject: string; text: string });
+        const alertRows = () => prisma.notification.findMany({ where: { template: 'email:alert' } });
+        const noLinks = () => vi.spyOn(optOut, 'optOutLinks').mockResolvedValue(new Map());
+        const run = (now = NOW) => runAnnouncements(now).catch((err: Error) => err.message);
+        let warn: MockInstance<typeof console.warn>;
+        beforeEach(async () => {
+            vi.stubEnv('ALERT_EMAIL', ALERT);
+            warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+            await create();
+            await people(2);
+        });
+
+        it('says which one, what is wrong and what to do, and the error still reaches the log', async () => {
+            noLinks();
+            await expect(runAnnouncements(NOW)).rejects.toThrow('no unsubscribe link');
+            expect(alerts()).toHaveLength(1);
+            const [{ subject, text }] = alerts();
+            expect(subject).toBe('RWTW: the "Registration is open" announcement is not going out');
+            expect(text).toContain('Reason: opening is not sent: 4 contacts have no unsubscribe link');
+            expect(text).toContain('What to do:');
+            expect(text).toContain('within 3 days after registration opens');
+            expect((await saved()).openingSentAt).toBeNull();
+        });
+
+        it('goes once a day for the same announcement, not every minute, to every address', async () => {
+            vi.stubEnv('ALERT_EMAIL', `${ALERT}, second@example.com`);
+            noLinks();
+            for (const minutes of [0, 1, 2]) await run(after(minutes * MINUTE));
+            expect(delivered.map(d => d.recipient).sort()).toEqual([ALERT, 'second@example.com']);
+            await run(after(DAY));
+            expect(alerts()).toHaveLength(2);
+        });
+
+        it('another announcement has its own alert', async () => {
+            noLinks();
+            await run();
+            await change({ ...later, registrationClosesAt: after(DAY) });
+            await run();
+            expect(alerts().map(a => a.subject)).toEqual([
+                'RWTW: the "Registration is open" announcement is not going out',
+                'RWTW: the "One week left" announcement is not going out',
+            ]);
+            expect(alerts()[1].text).not.toContain('within 3 days');
+        });
+
+        it('with only SMS switched off: one alert, and one more when it then fails for another reason', async () => {
+            vi.stubEnv('SMS_DRIVER', 'textsms');
+            await run();
+            await run(after(MINUTE));
+            expect(alerts()).toHaveLength(1);
+            expect(alerts()[0].text).toContain('Text messages (SMS) are switched off on the server');
+            vi.stubEnv('SMS_DRIVER', 'mailpit');
+            noLinks();
+            await run(after(2 * MINUTE));
+            expect(alerts()).toHaveLength(2);
+        });
+
+        it('with email switched off: only the server log says it, and the alert of that day is not used up', async () => {
+            vi.stubEnv('MESSAGING_DISABLED', 'true');
+            await run();
+            await run(after(MINUTE));
+            expect(await alertRows()).toEqual([]);
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('no alert email can go out either'));
+            vi.stubEnv('MESSAGING_DISABLED', 'false');
+            vi.stubEnv('SMS_DRIVER', 'textsms');
+            await run(after(2 * MINUTE));
+            expect(alerts()).toHaveLength(1);
+        });
+
+        it('without an address the log says so once, not every minute', async () => {
+            vi.stubEnv('ALERT_EMAIL', '');
+            vi.stubEnv('SUPPORT_EMAIL', '');
+            noLinks();
+            // Another day than the other tests: it is said once a day.
+            for (const minutes of [0, 1]) await run(after(2 * DAY + minutes * MINUTE));
+            expect(await alertRows()).toEqual([]);
+            expect(warn.mock.calls.filter(([line]) => String(line).includes('No ALERT_EMAIL'))).toHaveLength(1);
+        });
+
+        it('an alert that cannot be queued or sent changes nothing: same error, and the next run sends the announcement', async () => {
+            const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            const links = noLinks();
+            const keys = vi.spyOn(outbox, 'queuedKeys');
+            keys.mockResolvedValueOnce(new Set()).mockRejectedValueOnce(new Error('database gone'));
+            expect(await run()).toContain('no unsubscribe link');
+            expect(error).toHaveBeenCalledWith(expect.stringContaining('[Alert]'), 'database gone');
+            broken = true;
+            expect(await run(after(MINUTE))).toContain('no unsubscribe link');
+            expect(await alertRows()).toMatchObject([{ status: 'PENDING', attempts: 1 }]);
+            links.mockRestore();
+            keys.mockRestore();
+            await run(after(2 * MINUTE));
+            expect(await prisma.notification.count({ where: { dedupeKey: { startsWith: 'announce:' } } })).toBe(4);
+            expect((await saved()).openingSentAt).toEqual(after(2 * MINUTE));
+        });
+
+        it('nothing due, or all well: no alert', async () => {
+            await run();
+            expect((await saved()).openingSentAt).toEqual(NOW);
+            vi.stubEnv('SMS_DRIVER', 'textsms');
+            await run(after(MINUTE));
+            expect(await alertRows()).toEqual([]);
+        });
     });
 
     /** What is queued is due at the real time, so these tests, which send at NOW, set the clock there. */
